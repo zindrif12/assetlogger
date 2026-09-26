@@ -1,0 +1,9 @@
+bin/
+obj/
+node_modules/
+dist/
+dev-dist/
+.env
+*.user
+.vs/
+.idea/

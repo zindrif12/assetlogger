@@ -1,0 +1,39 @@
+name: ci
+on: { push: { branches: [main] }, pull_request: {} }
+jobs:
+  dotnet:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env: { POSTGRES_PASSWORD: postgres, POSTGRES_DB: assetlogger }
+        ports: ["5432:5432"]
+        options: --health-cmd "pg_isready -U postgres" --health-interval 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with: { dotnet-version: 8.0.x }
+      - run: dotnet restore
+      - run: dotnet build -c Release --no-restore
+      - run: dotnet test tests/AssetLogger.Domain.Tests -c Release --no-build --logger trx
+      - name: schema applies cleanly + seed
+        run: |
+          for f in db/migrations/*.sql; do PGPASSWORD=postgres psql -h localhost -U postgres -d assetlogger -v ON_ERROR_STOP=1 -f $f; done
+          PGPASSWORD=postgres psql -h localhost -U postgres -d assetlogger -v ON_ERROR_STOP=1 -f db/seed_dev.sql
+  client:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm, cache-dependency-path: clients/app/package-lock.json }
+      - run: npm ci
+        working-directory: clients/app
+      - run: npm run build
+        working-directory: clients/app
+  image:
+    needs: [dotnet, client]
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -f deploy/Dockerfile -t assetlogger/api:${{ github.sha }} .

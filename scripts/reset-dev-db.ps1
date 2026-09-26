@@ -1,0 +1,80 @@
+<#
+.SYNOPSIS
+  Drops and recreates the local development database, applies every migration and the dev seed, and sets the
+  demo credentials (admin@serendib.example / Admin123!, ruwan@serendib.example / PIN 2468) using the API's own hasher.
+
+.EXAMPLE
+  powershell -ExecutionPolicy Bypass -File scripts/reset-dev-db.ps1
+  powershell -ExecutionPolicy Bypass -File scripts/reset-dev-db.ps1 -Psql "C:\Program Files\PostgreSQL\16\bin\psql.exe"
+
+.NOTES
+  Destroys all data in the target database. Stop the API first or its connections are terminated (DROP ... WITH (FORCE), PostgreSQL 13+).
+  PGCLIENTENCODING=UTF8 is forced: on Windows psql otherwise reads the UTF-8 seed as WIN1252 and stores "·" as "Â·".
+#>
+[CmdletBinding()]
+param(
+    [ValidatePattern("^[a-z_][a-z0-9_]*$")][string]$Database = "assetlogger",
+    [string]$DbHost = "localhost",
+    [int]$Port = 5432,
+    [string]$User = "postgres",
+    [string]$Password = "postgres",
+    [string]$Psql = "",
+    [string]$AdminPassword = "Admin123!",
+    [string]$TechnicianPin = "2468"
+)
+$ErrorActionPreference = "Stop"
+$root = Split-Path -Parent $PSScriptRoot
+
+if (-not $Psql) {
+    $cmd = Get-Command psql -ErrorAction SilentlyContinue
+    if ($cmd) { $Psql = $cmd.Source }
+    else {
+        $Psql = Get-ChildItem "C:\Program Files\PostgreSQL\*\bin\psql.exe" -ErrorAction SilentlyContinue |
+            Sort-Object { [int]$_.Directory.Parent.Name } -Descending | Select-Object -First 1 -ExpandProperty FullName
+    }
+    if (-not $Psql) { throw "psql not found. Put it on PATH or pass -Psql <path to psql.exe>." }
+}
+
+$env:PGPASSWORD = $Password
+$env:PGCLIENTENCODING = "UTF8"
+
+function Invoke-Psql([string]$Db, [string[]]$PsqlArgs) {
+    & $Psql -h $DbHost -p $Port -U $User -d $Db -v ON_ERROR_STOP=1 -q @PsqlArgs
+    if ($LASTEXITCODE -ne 0) { throw "psql failed (exit $LASTEXITCODE): $($PsqlArgs -join ' ')" }
+}
+
+Write-Host "==> psql: $Psql"
+Write-Host "==> Recreating database '$Database' on ${DbHost}:$Port"
+Invoke-Psql "postgres" @("-c", "DROP DATABASE IF EXISTS $Database WITH (FORCE);")
+Invoke-Psql "postgres" @("-c", "CREATE DATABASE $Database ENCODING 'UTF8' TEMPLATE template0;")
+
+foreach ($m in Get-ChildItem (Join-Path $root "db\migrations\*.sql") | Sort-Object Name) {
+    Write-Host "==> Migration $($m.Name)"
+    Invoke-Psql $Database @("-f", $m.FullName)
+    # Record the version the same way deploy/docker-compose.yml's migrate job looks it up (prefix before the first "_").
+    $version = $m.BaseName.Split("_")[0]
+    Invoke-Psql $Database @("-c", "INSERT INTO schema_migration(version) VALUES ('$version') ON CONFLICT DO NOTHING;")
+}
+
+Write-Host "==> Seed db\seed_dev.sql"
+Invoke-Psql $Database @("-f", (Join-Path $root "db\seed_dev.sql"))
+
+Write-Host "==> Hashing dev credentials with the API's hasher"
+$api = Join-Path $root "src\AssetLogger.Api"
+& dotnet build $api -v q -nologo | Out-Null
+if ($LASTEXITCODE -ne 0) { throw "dotnet build failed for $api" }
+function Get-Hash([string]$Secret) {
+    $h = (& dotnet run --no-build --no-launch-profile --project $api -- hash $Secret | Select-Object -Last 1)
+    if ($LASTEXITCODE -ne 0 -or $h -notmatch '^PBKDF2\$') { throw "hash command failed: $h" }
+    return $h.Trim()
+}
+$adminHash = Get-Hash $AdminPassword
+$pinHash = Get-Hash $TechnicianPin
+# PBKDF2$<iterations>$<base64>$<base64> contains no single quotes, so it is safe as a SQL literal.
+Invoke-Psql $Database @("-c", "UPDATE app_user SET password_hash = '$adminHash' WHERE email = 'admin@serendib.example';")
+Invoke-Psql $Database @("-c", "UPDATE app_user SET pin_hash = '$pinHash' WHERE email = 'ruwan@serendib.example';")
+
+Write-Host "==> Check"
+Invoke-Psql $Database @("-A", "-t", "-c", 'SELECT ''asset 41 name bytes (hex): '' || encode(convert_to(name, ''UTF8''), ''hex'') FROM asset WHERE id = ''019930a0-0000-7000-8000-000000000041'';')
+Invoke-Psql $Database @("-A", "-t", "-c", 'SELECT email || '': '' || CASE WHEN password_hash LIKE ''PBKDF2$%'' THEN ''password '' ELSE '''' END || CASE WHEN pin_hash LIKE ''PBKDF2$%'' THEN ''pin'' ELSE '''' END FROM app_user WHERE email IN (''admin@serendib.example'', ''ruwan@serendib.example'') ORDER BY email;')
+Write-Host "==> Done. Sign in as admin@serendib.example / $AdminPassword or ruwan@serendib.example / PIN $TechnicianPin."

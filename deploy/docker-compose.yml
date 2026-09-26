@@ -1,0 +1,71 @@
+# AssetLogger · single-VPS deployment (Hetzner CX22 / DO Basic). Caddy terminates TLS; the API serves the built client.
+# Bring up:   cp .env.example .env && edit && docker compose up -d
+services:
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    ports: ["80:80", "443:443"]
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    environment: [ "DOMAIN=${DOMAIN}" ]
+    depends_on: [api]
+
+  api:
+    build: { context: .., dockerfile: deploy/Dockerfile }
+    image: assetlogger/api:local
+    restart: unless-stopped
+    environment:
+      ASPNETCORE_ENVIRONMENT: Production
+      ASPNETCORE_URLS: http://0.0.0.0:8080
+      ConnectionStrings__Postgres: "Host=postgres;Port=5432;Database=assetlogger;Username=assetlogger_app;Password=${APP_DB_PASSWORD}"
+      Jwt__Key: "${JWT_KEY}"
+      PublicBaseUrl: "https://${DOMAIN}"
+      R2__AccountId: "${R2_ACCOUNT_ID}"
+      R2__AccessKey: "${R2_ACCESS_KEY}"
+      R2__SecretKey: "${R2_SECRET_KEY}"
+      R2__Bucket: "${R2_BUCKET:-assetlogger}"
+      Cors__Origins__0: "https://${DOMAIN}"
+    volumes: [ "blobs:/data/blobs" ]
+    depends_on:
+      postgres: { condition: service_healthy }
+      migrate: { condition: service_completed_successfully }
+    healthcheck: { test: ["CMD", "wget", "-qO-", "http://localhost:8080/healthz"], interval: 30s, timeout: 5s, retries: 3 }
+
+  # Runs every db/migrations/*.sql not yet in schema_migration, as the migrator (owner) role, then exits.
+  migrate:
+    image: postgres:16-alpine
+    volumes: [ "../db:/db:ro" ]
+    environment: { PGPASSWORD: "${POSTGRES_PASSWORD}" }
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        set -e
+        psql -h postgres -U postgres -d assetlogger -v ON_ERROR_STOP=1 -c "CREATE TABLE IF NOT EXISTS schema_migration(version varchar(20) PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now());"
+        for f in /db/migrations/*.sql; do v=$$(basename $$f | cut -d_ -f1)
+          if [ "$$(psql -h postgres -U postgres -d assetlogger -tAc "SELECT 1 FROM schema_migration WHERE version='$$v'")" != "1" ]; then
+            echo "applying $$f"; psql -h postgres -U postgres -d assetlogger -v ON_ERROR_STOP=1 -f $$f
+          else echo "skip $$v"; fi; done
+        psql -h postgres -U postgres -d assetlogger -c "ALTER ROLE assetlogger_app PASSWORD '${APP_DB_PASSWORD}';"
+    depends_on:
+      postgres: { condition: service_healthy }
+
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment: { POSTGRES_DB: assetlogger, POSTGRES_PASSWORD: "${POSTGRES_PASSWORD}" }
+    volumes: [ "pgdata:/var/lib/postgresql/data" ]
+    healthcheck: { test: ["CMD-SHELL", "pg_isready -U postgres -d assetlogger"], interval: 10s, timeout: 5s, retries: 10 }
+
+  # Nightly logical backup to R2 (pg_dump → rclone). Retains 30 days.
+  backup:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment: { PGPASSWORD: "${POSTGRES_PASSWORD}" }
+    volumes: [ "backups:/backups" ]
+    entrypoint: ["/bin/sh", "-c"]
+    command: ["while true; do pg_dump -h postgres -U postgres -Fc assetlogger > /backups/assetlogger-$$(date +%F).dump && find /backups -mtime +30 -delete; sleep 86400; done"]
+    depends_on: [postgres]
+
+volumes: { pgdata: {}, blobs: {}, backups: {}, caddy_data: {}, caddy_config: {} }
