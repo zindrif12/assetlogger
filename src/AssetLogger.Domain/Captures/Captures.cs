@@ -79,6 +79,17 @@ public sealed class MeterReading : TenantEntity
     private MeterReading() { }
     internal static MeterReading Create(Guid tenantId, Guid assetId, Guid? logId, MeterType type, decimal value, DateTimeOffset readAt, Guid userId, bool warning)
         => new() { Id = Uuid7.New(), TenantId = tenantId, AssetId = assetId, ServiceLogId = logId, MeterType = type, Value = value, ReadAt = readAt, RecordedByUserId = userId, Warning = warning };
+
+    /// <summary>The baseline typed in when an asset is registered: no service visit, nothing earlier to compare against.
+    /// The meter type comes from the category, so a registration can never record the wrong kind of meter.</summary>
+    public static MeterReading Initial(Asset asset, AssetCategory category, decimal value, Guid userId, IClock clock)
+    {
+        Guard.True(asset.CategoryId == category.Id, "reading.category_mismatch", "The category does not match the asset.");
+        Guard.True(category.MeterType != MeterType.None, "reading.no_meter", $"{category.Name} assets have no meter to read.");
+        var check = MeterReadingValidator.Check(value, previous: null, maxPlausibleIncrease: decimal.MaxValue);
+        Guard.True(check.Verdict != ReadingVerdict.Rejected, check.Code ?? "reading.rejected", check.Message ?? "Meter reading rejected.");
+        return Create(asset.TenantId, asset.Id, logId: null, category.MeterType, value, clock.UtcNow, userId, warning: false);
+    }
 }
 
 /// <summary>Phase 2 entity, reserved now so meter validation can honour it from day one.</summary>

@@ -8,7 +8,7 @@ Re-runnable: the capture meter is taken from the scan context (latest + 50), so 
 Note that every run appends one real service log for GEN-02 (logs are append-only); reset the DB to start clean.
 Exits 1 if any check fails.
 """
-import argparse, datetime, hashlib, json, sys, urllib.error, urllib.request, uuid
+import argparse, datetime, hashlib, json, sys, urllib.error, urllib.parse, urllib.request, uuid
 
 p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
 p.add_argument("--base", default="http://localhost:8080")
@@ -132,11 +132,22 @@ if check("supervisor PIN login -> 200 (role Supervisor)", c == 200 and s.get("ro
     c, b, _ = call("POST", "/api/v1/tags/batches", {"quantity": 1, "assetId": None}, adm)   # a blank pool tag, as stuck on the machine
     pool = b["tags"][0] if c == 200 else None
     name = f"Smoke pump {uuid.uuid4().hex[:6]}"
-    c, j, _ = call("POST", "/api/v1/assets", new_asset(name, pool and pool["id"]), sup)
+    c, j, _ = call("POST", "/api/v1/assets", new_asset(name, pool and pool["id"], make="Grundfos", model="CR 32", serialNumber=f"SMK-{uuid.uuid4().hex[:8]}", initialMeter=880), sup)
     check("supervisor registers an asset and binds the pool tag -> 201", c == 201 and isinstance(j, dict) and j.get("id"), f"{c} {j}")
     if pool:
         c, j, _ = call("GET", f"/api/v1/scan/{pool['token']}")
-        check("the bound tag now resolves to the new asset", c == 200 and (j.get("asset") or {}).get("name") == name, f"{c} {str(j)[:160]}")
+        a = j.get("asset") or {}
+        check("the bound tag now resolves to the new asset", c == 200 and a.get("name") == name, f"{c} {str(j)[:160]}")
+        print("\n[registration pack] (KI-03)")
+        check("pack fields saved to the asset (make, model, serial)", a.get("make") == "Grundfos" and a.get("model") == "CR 32" and (a.get("serialNumber") or "").startswith("SMK-"), a)
+        check("entered meter is the asset's first reading (880 hours)", j.get("latestMeter") == 880 and j.get("latestMeterType") == "Hours", f"{j.get('latestMeter')} {j.get('latestMeterType')}")
+    FIRE = "019930a0-0000-7000-8000-000000000035"
+    for label, dto, code in [("negative meter", new_asset(f"Smoke neg {uuid.uuid4().hex[:6]}", initialMeter=-5), "reading.negative"),
+                             ("meter on a no-meter category", new_asset(f"Smoke fire {uuid.uuid4().hex[:6]}", categoryId=FIRE, initialMeter=10), "reading.no_meter")]:
+        c, j, _ = call("POST", "/api/v1/assets", dto, sup)
+        check(f"{label} -> 422 {code}", c == 422 and isinstance(j, dict) and j.get("code") == code, f"{c} {j}")
+        c, found, _ = call("GET", f"/api/v1/assets?q={urllib.parse.quote(dto['name'])}", token=adm)
+        check(f"... and no asset was created for the {label}", c == 200 and found == [], f"{c} {found}")
     c, _, _ = call("GET", "/api/v1/tags", token=sup); check("supervisor on a manage route -> 403", c == 403, c)
 
 print("\n[history export] (KI-04)")

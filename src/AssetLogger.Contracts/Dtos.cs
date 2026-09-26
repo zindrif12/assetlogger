@@ -40,7 +40,8 @@ public sealed record ProblemItemDto(string Code, string Message, Guid? ItemId);
 
 // ---- assets / admin ----
 public sealed record AssetListItemDto(Guid Id, string Name, string SiteName, string CategoryName, string Status, string Compliance, string? Location, string? SerialNumber, DateTimeOffset? LastServiceAt, DateTimeOffset? NextDueAt, int Completeness, string? TagShortCode, bool UnderWarranty);
-public sealed record CreateAssetDto(string Name, Guid SiteId, Guid CategoryId, string? Location, string? Make, string? Model, string? SerialNumber, string Criticality, DateOnly? InstallDate, DateOnly? WarrantyExpiry, Guid? BindTagId, Guid? ParentAssetId);
+public sealed record CreateAssetDto(string Name, Guid SiteId, Guid CategoryId, string? Location, string? Make, string? Model, string? SerialNumber, string Criticality, DateOnly? InstallDate, DateOnly? WarrantyExpiry, Guid? BindTagId, Guid? ParentAssetId,
+    decimal? InitialMeter = null);   // registration baseline: recorded as the asset's first meter_reading, in the category's meter type
 public sealed record ImportResultDto(int Created, int Skipped, IReadOnlyList<string> Errors, bool DryRun);
 public sealed record HistoryEntryDto(Guid LogId, DateTimeOffset RecordedAt, DateTimeOffset CapturedAt, string TechnicianName, string TemplateName, int TemplateVersion, Guid? SupersedesLogId,
     IReadOnlyList<HistoryResponseDto> Responses, IReadOnlyList<CaptureReadingDto> Readings, IReadOnlyList<HistoryAttachmentDto> Attachments, string? Notes);

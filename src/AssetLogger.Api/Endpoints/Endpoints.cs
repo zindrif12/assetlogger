@@ -3,6 +3,7 @@ using System.Text;
 using AssetLogger.Api.Services;
 using AssetLogger.Contracts;
 using AssetLogger.Domain.Assets;
+using AssetLogger.Domain.Captures;
 using AssetLogger.Domain.Common;
 using AssetLogger.Domain.Scheduling;
 using AssetLogger.Domain.Templates;
@@ -130,12 +131,17 @@ public static class AssetEndpoints
             return Results.Ok(await AssetRows(db, compliance, clock, assets, ct));
         }).RequireAuthorization("read");
 
-        g.MapPost("/assets", async (CreateAssetDto dto, AssetLoggerDbContext db, AuditService audit, HttpContext http, CancellationToken ct) =>
+        g.MapPost("/assets", async (CreateAssetDto dto, AssetLoggerDbContext db, AuditService audit, IClock clock, HttpContext http, CancellationToken ct) =>
         {
             var tenantId = http.User.TenantId();
             var asset = Asset.Register(tenantId, dto.SiteId, dto.CategoryId, dto.Name).WithIdentity(dto.Make, dto.Model, dto.SerialNumber).WithLocation(dto.Location)
                 .WithDates(dto.InstallDate, dto.WarrantyExpiry).WithCriticality(Enum.Parse<Criticality>(dto.Criticality, true)).WithParent(dto.ParentAssetId);
             db.Assets.Add(asset);
+            if (dto.InitialMeter is { } meter)
+            {
+                var category = await db.Categories.FirstOrDefaultAsync(c => c.Id == dto.CategoryId, ct) ?? throw new DomainException("category.not_found", "Category not found.");
+                db.Readings.Add(MeterReading.Initial(asset, category, meter, http.User.UserId(), clock));
+            }
             if (dto.BindTagId is { } tagId)
             {
                 var tag = await db.Tags.FirstOrDefaultAsync(t => t.Id == tagId, ct) ?? throw new DomainException("tag.not_found", "Tag not found.");
