@@ -117,6 +117,17 @@ check("history entry has the reading and a received photo",
       [x["value"] for x in top.get("readings", [])] == [meter] and any(a["received"] for a in top.get("attachments", [])))
 c, _, _ = call("GET", "/api/v1/tags", token=tech); check("technician on a manage route -> 403", c == 403, c)
 
+print("\n[history export] (KI-04)")
+def fetch_raw(path, token=None):
+    req = urllib.request.Request(B + path, headers={"Authorization": f"Bearer {token}"} if token else {})
+    try:
+        with urllib.request.urlopen(req) as r: return r.status, r.read(), r.headers
+    except urllib.error.HTTPError as e: return e.code, e.read(), e.headers
+c, _, _ = fetch_raw("/api/v1/reports/history.xlsx"); check("export without a token -> 401", c == 401, c)
+c, body, hdr = fetch_raw("/api/v1/reports/history.xlsx", adm)
+check("export with the bearer token -> 200 xlsx", c == 200 and "spreadsheetml" in hdr.get("Content-Type", "") and body[:2] == b"PK", f"{c} {hdr.get('Content-Type')} {body[:8]!r}")
+check("export names the file (Content-Disposition)", "service-history-" in hdr.get("Content-Disposition", ""), hdr.get("Content-Disposition"))
+
 print("\n[revoked tag] (KI-01)")
 # A fresh pool tag, revoked straight away: leaves the demo tags alone and never trips the one-active-tag index.
 c, b, _ = call("POST", "/api/v1/tags/batches", {"quantity": 1, "assetId": None}, adm)

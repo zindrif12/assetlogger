@@ -22,14 +22,28 @@ export function AdminLayout() {
 }
 
 // ---------------- dashboard ----------------
+// Save a fetched blob with the browser's normal download behaviour.
+function saveBlob(blob: Blob, filename: string) {
+  const url = URL.createObjectURL(blob); const link = document.createElement("a");
+  link.href = url; link.download = filename; document.body.appendChild(link); link.click(); link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 10_000);
+}
+
 export function DashboardPage() {
+  const [exporting, setExporting] = useState(false); const [exportErr, setExportErr] = useState<string | null>(null);
+  const exportHistory = async () => {
+    setExporting(true); setExportErr(null);
+    try { const { blob, filename } = await api.exportHistory(); saveBlob(blob, filename); }
+    catch (e) { setExportErr((e as Error).message); } finally { setExporting(false); }
+  };
   const [d, setD] = useState<DashboardDto | null>(null); const [sel, setSel] = useState<AssetListItemDto | null>(null); const [filter, setFilter] = useState<string>("all");
   useEffect(() => { api.dashboard().then(setD); }, []);
   if (!d) return <p className="muted">Loading…</p>;
   const rows = d.assets.filter((a) => filter === "all" || a.compliance === filter);
   return (
     <>
-      <div className="row"><h2 className="grow">This week</h2><a className="btn ghost sm no-print" href="/api/v1/reports/history.xlsx">Export history (.xlsx)</a></div>
+      <div className="row"><h2 className="grow">This week</h2><button className="btn ghost sm no-print" disabled={exporting} onClick={exportHistory}>{exporting ? "Preparing…" : "Export history (.xlsx)"}</button></div>
+      {exportErr && <div className="hint bad no-print">{exportErr}</div>}
       <div className="kpis">
         <div className="kpi"><small>Assets tagged</small><div className="v">{d.assetsTagged}<span className="muted" style={{ fontSize: 14 }}> / {d.assetsTotal}</span></div><div className="d">{d.assetsTotal - d.assetsTagged} still untagged</div></div>
         <div className="kpi"><small>Overdue</small><div className={`v ${d.overdue ? "bad" : "ok"}`}>{d.overdue}</div><div className="d">need attention now</div></div>

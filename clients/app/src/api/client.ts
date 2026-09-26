@@ -29,6 +29,16 @@ async function request<TRes>(method: string, path: string, body?: unknown, opts:
   return json as TRes;
 }
 
+// Binary downloads (reports) need the bearer token too, so they are fetched rather than linked.
+async function download(path: string): Promise<{ blob: Blob; filename: string }> {
+  const s = getSession();
+  const res = await fetch(path, { headers: s ? { Authorization: `Bearer ${s.accessToken}` } : {} });
+  if (!res.ok) throw new ApiError(res.status, null, res.status === 401 ? "Your session has expired. Sign in again." : `Download failed (HTTP ${res.status})`);
+  const cd = res.headers.get("Content-Disposition") ?? "";
+  const filename = decodeURIComponent(/filename\*=UTF-8''([^;]+)/i.exec(cd)?.[1] ?? /filename="?([^";]+)"?/i.exec(cd)?.[1] ?? path.split("/").pop() ?? "download");
+  return { blob: await res.blob(), filename };
+}
+
 export const scanPath = (token: string) => `/api/v1/scan/${encodeURIComponent(token)}`;
 
 const real = {
@@ -49,6 +59,7 @@ const real = {
   issueTags: (quantity: number, assetId: string | null) => request<{ batchId: string; tags: T.TagDto[] }>("POST", "/api/v1/tags/batches", { quantity, assetId }),
   revokeTag: (id: string, reissue: boolean) => request<{ revoked: string; replacement: T.TagDto | null }>("POST", `/api/v1/tags/${id}/revoke?reissue=${reissue}`),
   templates: () => request<unknown[]>("GET", "/api/v1/templates"),
+  exportHistory: () => download("/api/v1/reports/history.xlsx"),
 };
 
 export type Api = typeof real;
