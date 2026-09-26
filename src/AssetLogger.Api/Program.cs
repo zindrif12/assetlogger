@@ -79,6 +79,10 @@ builder.Services.AddCors(o => o.AddDefaultPolicy(p => p.WithOrigins(cfg.GetSecti
 
 var app = builder.Build();
 
+// Outermost, so the request log records the status the exception handler actually sends (422 for a domain rule,
+// 500 otherwise). Inside the handler it saw the exception in flight and logged every domain rule violation as a 500.
+app.UseSerilogRequestLogging();
+
 // ---- domain exceptions → problem+json with a stable code ----
 app.UseExceptionHandler(h => h.Run(async ctx =>
 {
@@ -101,7 +105,6 @@ app.Use(async (ctx, next) =>
     await next();
 });
 
-app.UseSerilogRequestLogging();
 app.UseCors();
 app.UseRateLimiter();
 app.UseAuthentication();
