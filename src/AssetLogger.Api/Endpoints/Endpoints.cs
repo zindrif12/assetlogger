@@ -15,6 +15,7 @@ using DocumentFormat.OpenXml.Packaging;
 using DocumentFormat.OpenXml.Spreadsheet;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using Npgsql;
 using QRCoder;
 
 namespace AssetLogger.Api.Endpoints;
@@ -136,6 +137,7 @@ public static class AssetEndpoints
             var tenantId = http.User.TenantId();
             var asset = Asset.Register(tenantId, dto.SiteId, dto.CategoryId, dto.Name).WithIdentity(dto.Make, dto.Model, dto.SerialNumber).WithLocation(dto.Location)
                 .WithDates(dto.InstallDate, dto.WarrantyExpiry).WithCriticality(Enum.Parse<Criticality>(dto.Criticality, true)).WithParent(dto.ParentAssetId);
+            if (asset.SerialNumber is { } serial && await SerialExistsAsync(db, serial, ct)) throw DuplicateSerial(serial);
             db.Assets.Add(asset);
             if (dto.InitialMeter is { } meter)
             {
@@ -148,7 +150,8 @@ public static class AssetEndpoints
                 tag.Bind(asset.Id);
             }
             audit.Record(tenantId, "asset", asset.Id, "created", http.User.UserId(), dto);
-            await db.SaveChangesAsync(ct);
+            try { await db.SaveChangesAsync(ct); }
+            catch (DbUpdateException ex) when (IsDuplicateSerial(ex)) { throw DuplicateSerial(asset.SerialNumber!); }   // lost a race to another registration
             return Results.Created($"/api/v1/assets/{asset.Id}", new { asset.Id });
         }).RequireAuthorization("register");
 
@@ -162,7 +165,8 @@ public static class AssetEndpoints
             if (Col("name") < 0 || Col("site") < 0 || Col("category") < 0) return Results.BadRequest(new ImportResultDto(0, 0, new[] { "Header must include name, site, category." }, dryRun));
             var sites = await db.Sites.ToDictionaryAsync(s => s.Name.ToLower(), ct); var cats = await db.Categories.ToDictionaryAsync(c => c.Name.ToLower(), ct);
             var existingSerials = (await db.Assets.Where(a => a.SerialNumber != null).Select(a => a.SerialNumber!).ToListAsync(ct)).ToHashSet(StringComparer.OrdinalIgnoreCase);
-            int created = 0, skipped = 0, line = 1; var errors = new List<string>(); var toAdd = new List<Asset>();
+            var fileSerials = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            int created = 0, skipped = 0, line = 1; var errors = new List<string>(); var toAdd = new List<Asset>(); var duplicateSerial = false;
             string? row;
             while ((row = await reader.ReadLineAsync(ct)) is not null)
             {
@@ -172,7 +176,9 @@ public static class AssetEndpoints
                 {
                     if (!sites.TryGetValue((V("site") ?? "").ToLower(), out var site)) { errors.Add($"line {line}: unknown site '{V("site")}'"); skipped++; continue; }
                     if (!cats.TryGetValue((V("category") ?? "").ToLower(), out var cat)) { errors.Add($"line {line}: unknown category '{V("category")}'"); skipped++; continue; }
-                    var serial = V("serial"); if (!string.IsNullOrWhiteSpace(serial) && !existingSerials.Add(serial)) { errors.Add($"line {line}: duplicate serial '{serial}'"); skipped++; continue; }
+                    var serial = string.IsNullOrWhiteSpace(V("serial")) ? null : V("serial");   // a blank cell is "no serial" (NULL), not ""
+                    if (serial is not null && existingSerials.Contains(serial)) { errors.Add($"line {line}: serial '{serial}' already exists"); duplicateSerial = true; skipped++; continue; }
+                    if (serial is not null && !fileSerials.Add(serial)) { errors.Add($"line {line}: serial '{serial}' appears more than once in this file"); duplicateSerial = true; skipped++; continue; }
                     var a = Asset.Register(tenantId, site.Id, cat.Id, V("name") ?? "").WithIdentity(V("make"), V("model"), serial).WithLocation(V("location"))
                         .WithDates(DateOnly.TryParse(V("install_date"), out var idt) ? idt : null, DateOnly.TryParse(V("warranty_expiry"), out var wdt) ? wdt : null)
                         .WithCriticality(Enum.TryParse<Criticality>(V("criticality"), true, out var cr) ? cr : Criticality.Medium);
@@ -180,7 +186,17 @@ public static class AssetEndpoints
                 }
                 catch (DomainException e) { errors.Add($"line {line}: {e.Message}"); skipped++; }
             }
-            if (!dryRun && errors.Count == 0) { db.Assets.AddRange(toAdd); audit.Record(tenantId, "asset", Guid.Empty, "imported", http.User.UserId(), new { created }); await db.SaveChangesAsync(ct); }
+            // A committing import with a serial conflict is refused as a whole (the dry run above lists the lines).
+            if (!dryRun && duplicateSerial)
+                return Results.Json(new { type = "about:blank", title = "Duplicate serial number", status = 422, code = "asset.duplicate_serial",
+                    detail = "Serial numbers must be unique in your organisation. Nothing was imported.", errors }, statusCode: 422);
+            if (!dryRun && errors.Count == 0)
+            {
+                db.Assets.AddRange(toAdd); audit.Record(tenantId, "asset", Guid.Empty, "imported", http.User.UserId(), new { created });
+                try { await db.SaveChangesAsync(ct); }
+                catch (DbUpdateException ex) when (IsDuplicateSerial(ex))
+                { throw new DomainException("asset.duplicate_serial", "A serial number in this file was registered by someone else during the import. Nothing was imported; run a dry run to see which."); }
+            }
             return Results.Ok(new ImportResultDto(created, skipped, errors, dryRun || errors.Count > 0));
         }).RequireAuthorization("manage");
 
@@ -213,6 +229,13 @@ public static class AssetEndpoints
             return Results.Created($"/api/v1/assets/{id}/documents/{doc.Id}", new { doc.Id });
         }).RequireAuthorization("manage");
     }
+
+    // Serial numbers are unique per tenant (ux_asset_serial). Checked up front, ignoring case as the import always has, for a
+    // clear 422; the index still settles a race between two registrations, and that violation maps to the same 422.
+    private static Task<bool> SerialExistsAsync(AssetLoggerDbContext db, string serial, CancellationToken ct)
+        => db.Assets.AnyAsync(a => a.SerialNumber != null && a.SerialNumber.ToLower() == serial.ToLower(), ct);
+    private static DomainException DuplicateSerial(string serial) => new("asset.duplicate_serial", $"An asset with serial number '{serial}' already exists.");
+    private static bool IsDuplicateSerial(DbUpdateException e) => e.InnerException is PostgresException { SqlState: PostgresErrorCodes.UniqueViolation, ConstraintName: "ux_asset_serial" };
 
     internal static async Task<List<AssetListItemDto>> AssetRows(AssetLoggerDbContext db, ComplianceService compliance, IClock clock, List<Asset> assets, CancellationToken ct)
     {

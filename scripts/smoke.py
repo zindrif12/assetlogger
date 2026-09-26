@@ -150,6 +150,29 @@ if check("supervisor PIN login -> 200 (role Supervisor)", c == 200 and s.get("ro
         check(f"... and no asset was created for the {label}", c == 200 and found == [], f"{c} {found}")
     c, _, _ = call("GET", "/api/v1/tags", token=sup); check("supervisor on a manage route -> 403", c == 403, c)
 
+    print("\n[duplicate serial]")
+    SEEDED_SERIAL = "CH-8842-A"   # Chiller -- main
+    for serial in (SEEDED_SERIAL, SEEDED_SERIAL.lower()):
+        nm = f"Smoke dup {uuid.uuid4().hex[:6]}"
+        c, j, _ = call("POST", "/api/v1/assets", new_asset(nm, serialNumber=serial), sup)
+        check(f"form: existing serial '{serial}' -> 422 asset.duplicate_serial", c == 422 and isinstance(j, dict) and j.get("code") == "asset.duplicate_serial", f"{c} {j}")
+        c, found, _ = call("GET", f"/api/v1/assets?q={urllib.parse.quote(nm)}", token=adm); check("... and no asset was created", found == [], found)
+    # Race: the same new serial from several devices at once. Exactly one wins; the rest are 422, never 500.
+    from concurrent.futures import ThreadPoolExecutor
+    race_serial = f"SMK-RACE-{uuid.uuid4().hex[:8]}"
+    with ThreadPoolExecutor(8) as pool:
+        codes = sorted(pool.map(lambda i: call("POST", "/api/v1/assets", new_asset(f"Smoke race {i} {race_serial}", serialNumber=race_serial), sup)[0], range(8)))
+    check("form: 8 concurrent registrations of one new serial -> one 201, seven 422", codes == [201] + [422] * 7, codes)
+    csv = lambda *rows: ("name,site,category,serial\n" + "\n".join(rows)).encode()
+    c, j, _ = call("POST", "/api/v1/assets/import?dryRun=false", raw=csv(f"Smoke import {uuid.uuid4().hex[:6]},Colombo,Pump,{SEEDED_SERIAL}"), ctype="text/csv", token=adm)
+    check("import: existing serial -> 422 asset.duplicate_serial", c == 422 and isinstance(j, dict) and j.get("code") == "asset.duplicate_serial", f"{c} {j}")
+    check("... naming the line and serial", isinstance(j, dict) and any("line 2" in e and SEEDED_SERIAL in e for e in j.get("errors", [])), j)
+    c, j, _ = call("POST", "/api/v1/assets/import?dryRun=true", raw=csv(f"Smoke import {uuid.uuid4().hex[:6]},Colombo,Pump,{SEEDED_SERIAL}"), ctype="text/csv", token=adm)
+    check("import dry run: existing serial listed, nothing saved (200)", c == 200 and j.get("dryRun") is True and any(SEEDED_SERIAL in e for e in j.get("errors", [])), f"{c} {j}")
+    tag6 = uuid.uuid4().hex[:6]
+    c, j, _ = call("POST", "/api/v1/assets/import?dryRun=false", raw=csv(f"Smoke blank A {tag6},Colombo,Pump,", f"Smoke blank B {tag6},Colombo,Pump,"), ctype="text/csv", token=adm)
+    check("import: two rows with a blank serial -> both created", c == 200 and j.get("created") == 2 and not j.get("errors"), f"{c} {j}")
+
 print("\n[history export] (KI-04)")
 def fetch_raw(path, token=None):
     req = urllib.request.Request(B + path, headers={"Authorization": f"Bearer {token}"} if token else {})
