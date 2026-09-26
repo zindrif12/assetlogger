@@ -1,5 +1,5 @@
 import Dexie, { type Table } from "dexie";
-import { api, ApiError } from "../api/client";
+import { api, ApiError, scanPath } from "../api/client";
 import type { CaptureRequestDto, CaptureResultDto, ProblemItemDto, ScanContextDto, TemplateVersionDto } from "../api/types";
 
 // ---------------- IndexedDB (§8.2 of the technical design) ----------------
@@ -29,6 +29,14 @@ class AppDb extends Dexie {
   }
 }
 export const db = new AppDb();
+
+// A revoked or unknown tag must stop working offline too: drop this phone's cached context for it, both the app's
+// IndexedDB copy and the service worker's runtime cache ("scan-context" in vite.config.ts), which would otherwise
+// keep serving the last 200 for up to 30 days.
+export async function forgetScanContext(token: string) {
+  await db.assetContext.delete(token);
+  try { if ("caches" in window) await (await caches.open("scan-context")).delete(scanPath(token)); } catch { /* no SW cache: nothing to drop */ }
+}
 
 export async function requestPersistentStorage() {
   try { if (navigator.storage?.persist) await navigator.storage.persist(); } catch { /* best effort */ }

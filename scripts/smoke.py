@@ -59,6 +59,7 @@ check("GEN-02 carries the published template v1", (gen.get("template") or {}).ge
 latest = gen.get("latestMeter") or 12847
 c, j, _ = call("GET", f"/api/v1/scan/{POOL_TOKEN}"); check("POOL tag is unbound", c == 200 and j.get("outcome") == "unbound", f"{c} {j}")
 c, j, _ = call("GET", "/api/v1/scan/doesNotExist0000000000"); check("unknown token -> 404 not_found", c == 404 and j.get("outcome") == "not_found", f"{c} {j}")
+check("404 body is a ScanContextDto with a message (KI-01)", isinstance(j, dict) and j.get("asset") is None and bool(j.get("message")), j)
 c, j, ct = call("GET", f"/t/{GEN_TOKEN}")
 check("label URL /t/{token} is the SPA (text/html)", c == 200 and ct.startswith("text/html"),
       f"{c} {ct} — expected when the API serves the built client (ASPNETCORE_WEBROOT=clients/app/dist or wwwroot)")
@@ -115,6 +116,15 @@ check("history -> 200, newest entry is this capture", top.get("logId") == (r1 or
 check("history entry has the reading and a received photo",
       [x["value"] for x in top.get("readings", [])] == [meter] and any(a["received"] for a in top.get("attachments", [])))
 c, _, _ = call("GET", "/api/v1/tags", token=tech); check("technician on a manage route -> 403", c == 403, c)
+
+print("\n[revoked tag] (KI-01)")
+# A fresh pool tag, revoked straight away: leaves the demo tags alone and never trips the one-active-tag index.
+c, b, _ = call("POST", "/api/v1/tags/batches", {"quantity": 1, "assetId": None}, adm)
+if check("issue a pool tag -> 200", c == 200 and len(b.get("tags", [])) == 1, f"{c} {b}"):
+    t = b["tags"][0]
+    c, _, _ = call("POST", f"/api/v1/tags/{t['id']}/revoke?reissue=false", token=adm); check("revoke it -> 200", c == 200, c)
+    c, j, _ = call("GET", f"/api/v1/scan/{t['token']}")
+    check("revoked token -> 410 outcome revoked with a message", c == 410 and isinstance(j, dict) and j.get("outcome") == "revoked" and bool(j.get("message")), f"{c} {j}")
 
 print(f"\n{'OK' if not failures else 'FAILED'}: {len(failures)} failure(s)" + "".join(f"\n  - {f}" for f in failures))
 sys.exit(1 if failures else 0)

@@ -13,7 +13,8 @@ export function getSession(): T.SessionDto | null {
 }
 export function setSession(s: T.SessionDto | null) { if (s) localStorage.setItem(SESSION_KEY, JSON.stringify(s)); else localStorage.removeItem(SESSION_KEY); }
 
-async function request<TRes>(method: string, path: string, body?: unknown, opts: { correlationId?: string; raw?: boolean; contentType?: string } = {}): Promise<TRes> {
+// `accept`: non-2xx statuses whose JSON body is a normal result for this route (e.g. 404/410 ScanContextDto), not an error.
+async function request<TRes>(method: string, path: string, body?: unknown, opts: { correlationId?: string; raw?: boolean; contentType?: string; accept?: number[] } = {}): Promise<TRes> {
   const headers: Record<string, string> = {};
   const s = getSession(); if (s) headers.Authorization = `Bearer ${s.accessToken}`;
   if (opts.correlationId) headers["X-Correlation-Id"] = opts.correlationId;
@@ -23,12 +24,16 @@ async function request<TRes>(method: string, path: string, body?: unknown, opts:
   if (res.status === 204) return undefined as TRes;
   const text = await res.text();
   const json = text ? JSON.parse(text) : null;
+  if (!res.ok && json !== null && opts.accept?.includes(res.status)) return json as TRes;
   if (!res.ok) throw new ApiError(res.status, json?.code ?? null, json?.detail ?? json?.title ?? `HTTP ${res.status}`, json?.problems ?? []);
   return json as TRes;
 }
 
+export const scanPath = (token: string) => `/api/v1/scan/${encodeURIComponent(token)}`;
+
 const real = {
-  scan: (token: string) => request<T.ScanContextDto>("GET", `/api/v1/scan/${encodeURIComponent(token)}`),
+  // 404 not_found and 410 revoked/suspended carry a ScanContextDto: the tag is answered, just not with an asset.
+  scan: (token: string) => request<T.ScanContextDto>("GET", scanPath(token), undefined, { accept: [404, 410] }),
   loginPin: (email: string, pin: string) => request<T.SessionDto>("POST", "/api/v1/auth/pin", { email, pin }),
   login: (email: string, password: string) => request<T.SessionDto>("POST", "/api/v1/auth/session", { email, password }),
   submitCapture: (dto: T.CaptureRequestDto) => request<T.CaptureResultDto>("POST", "/api/v1/captures", dto, { correlationId: dto.correlationId ?? undefined }),
