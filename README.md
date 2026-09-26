@@ -33,7 +33,8 @@ Prerequisites: .NET 8 SDK, Node 22, PostgreSQL 16+ (or Docker), Python 3 (for th
 
 ```bash
 # 1. database — drops and recreates `assetlogger`, applies db/migrations/*.sql and db/seed_dev.sql,
-#    and sets real hashes for admin@serendib.example / Admin123! and ruwan@serendib.example / PIN 2468.
+#    and sets real hashes for admin@serendib.example / Admin123! (Admin), ruwan@serendib.example / PIN 2468 (Technician)
+#    and chaminda@serendib.example / PIN 2468 (Supervisor: may register assets, like managers; technicians may not).
 #    Destroys all data in that database; stop the API first (its connections are terminated otherwise).
 powershell -ExecutionPolicy Bypass -File scripts/reset-dev-db.ps1
 #    options: -Psql <path to psql.exe>  -DbHost  -Port  -User  -Password  -Database   (defaults: localhost:5432, postgres/postgres)

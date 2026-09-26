@@ -110,6 +110,23 @@ public class MeterValidatorTests
         Assert.Equal(ReadingVerdict.Accepted, MeterReadingValidator.Check(120, 12847, 600, reset).Verdict);
     }
     [Fact] public void Negative_rejected() => Assert.Equal("reading.negative", MeterReadingValidator.Check(-1, null, 600).Code);
+
+    [Fact] public void Registration_baseline_takes_the_category_meter_and_no_service_log()
+    {
+        var clock = new FixedClock(); var cat = AssetCategory.Create(Fx.Tenant, "Vehicle", MeterType.Kilometres);
+        var asset = Asset.Register(Fx.Tenant, Guid.NewGuid(), cat.Id, "Van");
+        var r = MeterReading.Initial(asset, cat, 148_200, Fx.Tech, clock);
+        Assert.Equal((asset.Id, asset.TenantId, MeterType.Kilometres, 148_200m, clock.UtcNow, Fx.Tech), (r.AssetId, r.TenantId, r.MeterType, r.Value, r.ReadAt, r.RecordedByUserId));
+        Assert.Null(r.ServiceLogId); Assert.False(r.Warning);
+    }
+    [Fact] public void Registration_baseline_rejects_negative_no_meter_and_wrong_category()
+    {
+        var clock = new FixedClock(); var gen = AssetCategory.Create(Fx.Tenant, "Generator", MeterType.Hours); var fire = AssetCategory.Create(Fx.Tenant, "Fire equipment", MeterType.None);
+        var asset = Asset.Register(Fx.Tenant, Guid.NewGuid(), gen.Id, "Generator 3"); var ext = Asset.Register(Fx.Tenant, Guid.NewGuid(), fire.Id, "Extinguisher");
+        Assert.Equal("reading.negative", Assert.Throws<DomainException>(() => MeterReading.Initial(asset, gen, -1, Fx.Tech, clock)).Code);
+        Assert.Equal("reading.no_meter", Assert.Throws<DomainException>(() => MeterReading.Initial(ext, fire, 10, Fx.Tech, clock)).Code);
+        Assert.Equal("reading.category_mismatch", Assert.Throws<DomainException>(() => MeterReading.Initial(asset, fire, 10, Fx.Tech, clock)).Code);
+    }
 }
 
 public class CaptureFactoryTests

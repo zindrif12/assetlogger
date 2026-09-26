@@ -24,4 +24,4 @@ export interface HistoryEntryDto { logId: string; recordedAt: string; capturedAt
 export interface TagDto { id: string; token: string; shortCode: string; scanUrl: string; assetId: string | null; active: boolean; qrPngBase64: string }
 export interface MetaDto { sites: { id: string; name: string; timeZoneId: string }[]; categories: { id: string; name: string; meterType: string }[] }
 export interface ImportResultDto { created: number; skipped: number; errors: string[]; dryRun: boolean }
-export interface CreateAssetDto { name: string; siteId: string; categoryId: string; location: string | null; make: string | null; model: string | null; serialNumber: string | null; criticality: string; installDate: string | null; warrantyExpiry: string | null; bindTagId: string | null; parentAssetId: string | null }
+export interface CreateAssetDto { name: string; siteId: string; categoryId: string; location: string | null; make: string | null; model: string | null; serialNumber: string | null; criticality: string; installDate: string | null; warrantyExpiry: string | null; bindTagId: string | null; parentAssetId: string | null; initialMeter?: number | null }

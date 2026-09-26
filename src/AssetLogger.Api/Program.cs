@@ -56,6 +56,8 @@ builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme).AddJw
 builder.Services.AddAuthorizationBuilder()
     .AddPolicy("capture", p => p.RequireRole("Admin", "OpsManager", "Supervisor", "Technician", "Contractor"))
     .AddPolicy("manage", p => p.RequireRole("Admin", "OpsManager"))
+    // Walk-around registration: supervisors tag and register machines on site; technicians capture only (KI-02).
+    .AddPolicy("register", p => p.RequireRole("Admin", "OpsManager", "Supervisor"))
     .AddPolicy("configure", p => p.RequireRole("Admin"))
     .AddPolicy("read", p => p.RequireAuthenticatedUser());
 
@@ -76,6 +78,10 @@ builder.Services.AddHealthChecks().AddDbContextCheck<AssetLoggerDbContext>("post
 builder.Services.AddCors(o => o.AddDefaultPolicy(p => p.WithOrigins(cfg.GetSection("Cors:Origins").Get<string[]>() ?? new[] { "http://localhost:5173" }).AllowAnyHeader().AllowAnyMethod()));
 
 var app = builder.Build();
+
+// Outermost, so the request log records the status the exception handler actually sends (422 for a domain rule,
+// 500 otherwise). Inside the handler it saw the exception in flight and logged every domain rule violation as a 500.
+app.UseSerilogRequestLogging();
 
 // ---- domain exceptions → problem+json with a stable code ----
 app.UseExceptionHandler(h => h.Run(async ctx =>
@@ -99,7 +105,6 @@ app.Use(async (ctx, next) =>
     await next();
 });
 
-app.UseSerilogRequestLogging();
 app.UseCors();
 app.UseRateLimiter();
 app.UseAuthentication();

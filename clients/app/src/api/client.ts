@@ -11,9 +11,14 @@ export class ApiError extends Error {
 export function getSession(): T.SessionDto | null {
   try { const s = localStorage.getItem(SESSION_KEY); if (!s) return null; const p = JSON.parse(s) as T.SessionDto; return new Date(p.expiresAt) > new Date() ? p : null; } catch { return null; }
 }
+// Mirrors the API's "register" policy (Program.cs): who may register assets and bind tags.
+export const REGISTER_ROLES = ["Admin", "OpsManager", "Supervisor"];
+export const canRegister = (s: T.SessionDto | null) => !!s && REGISTER_ROLES.includes(s.role);
+
 export function setSession(s: T.SessionDto | null) { if (s) localStorage.setItem(SESSION_KEY, JSON.stringify(s)); else localStorage.removeItem(SESSION_KEY); }
 
-async function request<TRes>(method: string, path: string, body?: unknown, opts: { correlationId?: string; raw?: boolean; contentType?: string } = {}): Promise<TRes> {
+// `accept`: non-2xx statuses whose JSON body is a normal result for this route (e.g. 404/410 ScanContextDto), not an error.
+async function request<TRes>(method: string, path: string, body?: unknown, opts: { correlationId?: string; raw?: boolean; contentType?: string; accept?: number[] } = {}): Promise<TRes> {
   const headers: Record<string, string> = {};
   const s = getSession(); if (s) headers.Authorization = `Bearer ${s.accessToken}`;
   if (opts.correlationId) headers["X-Correlation-Id"] = opts.correlationId;
@@ -23,12 +28,26 @@ async function request<TRes>(method: string, path: string, body?: unknown, opts:
   if (res.status === 204) return undefined as TRes;
   const text = await res.text();
   const json = text ? JSON.parse(text) : null;
+  if (!res.ok && json !== null && opts.accept?.includes(res.status)) return json as TRes;
   if (!res.ok) throw new ApiError(res.status, json?.code ?? null, json?.detail ?? json?.title ?? `HTTP ${res.status}`, json?.problems ?? []);
   return json as TRes;
 }
 
+// Binary downloads (reports) need the bearer token too, so they are fetched rather than linked.
+async function download(path: string): Promise<{ blob: Blob; filename: string }> {
+  const s = getSession();
+  const res = await fetch(path, { headers: s ? { Authorization: `Bearer ${s.accessToken}` } : {} });
+  if (!res.ok) throw new ApiError(res.status, null, res.status === 401 ? "Your session has expired. Sign in again." : `Download failed (HTTP ${res.status})`);
+  const cd = res.headers.get("Content-Disposition") ?? "";
+  const filename = decodeURIComponent(/filename\*=UTF-8''([^;]+)/i.exec(cd)?.[1] ?? /filename="?([^";]+)"?/i.exec(cd)?.[1] ?? path.split("/").pop() ?? "download");
+  return { blob: await res.blob(), filename };
+}
+
+export const scanPath = (token: string) => `/api/v1/scan/${encodeURIComponent(token)}`;
+
 const real = {
-  scan: (token: string) => request<T.ScanContextDto>("GET", `/api/v1/scan/${encodeURIComponent(token)}`),
+  // 404 not_found and 410 revoked/suspended carry a ScanContextDto: the tag is answered, just not with an asset.
+  scan: (token: string) => request<T.ScanContextDto>("GET", scanPath(token), undefined, { accept: [404, 410] }),
   loginPin: (email: string, pin: string) => request<T.SessionDto>("POST", "/api/v1/auth/pin", { email, pin }),
   login: (email: string, password: string) => request<T.SessionDto>("POST", "/api/v1/auth/session", { email, password }),
   submitCapture: (dto: T.CaptureRequestDto) => request<T.CaptureResultDto>("POST", "/api/v1/captures", dto, { correlationId: dto.correlationId ?? undefined }),
@@ -44,6 +63,7 @@ const real = {
   issueTags: (quantity: number, assetId: string | null) => request<{ batchId: string; tags: T.TagDto[] }>("POST", "/api/v1/tags/batches", { quantity, assetId }),
   revokeTag: (id: string, reissue: boolean) => request<{ revoked: string; replacement: T.TagDto | null }>("POST", `/api/v1/tags/${id}/revoke?reissue=${reissue}`),
   templates: () => request<unknown[]>("GET", "/api/v1/templates"),
+  exportHistory: () => download("/api/v1/reports/history.xlsx"),
 };
 
 export type Api = typeof real;

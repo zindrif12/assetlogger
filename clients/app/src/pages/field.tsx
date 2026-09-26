@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { api, ApiError, getSession, setSession, MOCK } from "../api/client";
 import type { ScanContextDto, TemplateItemDto } from "../api/types";
-import { db, enqueue, compressImage, sha256Hex, uuid, onSyncChange, syncNow, storageUsage, type CaptureRecord } from "../lib/offline";
+import { db, enqueue, compressImage, sha256Hex, uuid, onSyncChange, syncNow, storageUsage, forgetScanContext, type CaptureRecord } from "../lib/offline";
 import { ChecklistItemView, HoldButton, Icon, Pill, Toast, fmtRel, isAnswered, outOfTolerance, useOnline, type Answers } from "../components/ui";
 
 // ---------------- shell ----------------
@@ -38,6 +38,7 @@ export function ScanPage() {
         const c = await api.scan(token); if (!alive) return;
         setCtx(c);
         if (c.outcome === "resolved") { await db.assetContext.put({ token, context: c, cachedAt: Date.now() }); if (c.template) await db.templates.put({ id: c.template.id, template: c.template, cachedAt: Date.now() }); }
+        else if (c.outcome === "revoked" || c.outcome === "not_found") await forgetScanContext(token);
       } catch (e) {
         const hit = await db.assetContext.get(token);          // offline: fall back to the last context this phone saw
         if (hit) { setCtx(hit.context); setCached(true); } else setErr((e as Error).message);
@@ -84,6 +85,7 @@ export function CapturePage() {
   const [submissionId] = useState(uuid); const [toast, setToast] = useState<string | null>(null);
   useEffect(() => { db.assetContext.get(token).then((h) => h ? setCtx(h.context) : api.scan(token).then(setCtx)); }, [token]);
   useEffect(() => { if (!session) nav(`/login?next=/t/${token}/capture`, { replace: true }); }, [session, nav, token]);
+  useEffect(() => { if (ctx && ctx.outcome !== "resolved") nav(`/t/${token}`, { replace: true }); }, [ctx, nav, token]);   // tag no longer names an asset: show why
 
   const items = ctx?.template?.items ?? [];
   const prev = ctx?.latestMeter ?? null; const meterNum = meter === "" ? null : Number(meter);
@@ -190,11 +192,13 @@ export function QueuePage() {
 
 // ---------------- /login — PIN for technicians, password for managers ----------------
 export function LoginPage() {
-  const nav = useNavigate(); const next = new URLSearchParams(location.search).get("next") ?? "/queue";
+  // Honour an explicit in-app `next` for every role (e.g. /t/{token}/capture, /register?tag=…); "//host" is not in-app.
+  const nav = useNavigate(); const nextParam = new URLSearchParams(location.search).get("next");
+  const next = nextParam && nextParam.startsWith("/") && !nextParam.startsWith("//") ? nextParam : null;
   const [mode, setMode] = useState<"pin" | "password">("pin"); const [email, setEmail] = useState(localStorage.getItem("al.email") ?? ""); const [secret, setSecret] = useState(""); const [err, setErr] = useState<string | null>(null); const [busy, setBusy] = useState(false);
   const go = async () => {
     setBusy(true); setErr(null);
-    try { const s = mode === "pin" ? await api.loginPin(email, secret) : await api.login(email, secret); setSession(s); localStorage.setItem("al.email", email); nav(s.role === "Admin" || s.role === "OpsManager" ? (next.startsWith("/t/") ? next : "/admin") : next, { replace: true }); }
+    try { const s = mode === "pin" ? await api.loginPin(email, secret) : await api.login(email, secret); setSession(s); localStorage.setItem("al.email", email); nav(next ?? (s.role === "Admin" || s.role === "OpsManager" ? "/admin" : "/queue"), { replace: true }); }
     catch (e) { setErr(e instanceof ApiError && e.status === 401 ? "That didn't match. Try again." : (e as Error).message); }
     finally { setBusy(false); }
   };

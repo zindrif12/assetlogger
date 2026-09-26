@@ -22,14 +22,28 @@ export function AdminLayout() {
 }
 
 // ---------------- dashboard ----------------
+// Save a fetched blob with the browser's normal download behaviour.
+function saveBlob(blob: Blob, filename: string) {
+  const url = URL.createObjectURL(blob); const link = document.createElement("a");
+  link.href = url; link.download = filename; document.body.appendChild(link); link.click(); link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 10_000);
+}
+
 export function DashboardPage() {
+  const [exporting, setExporting] = useState(false); const [exportErr, setExportErr] = useState<string | null>(null);
+  const exportHistory = async () => {
+    setExporting(true); setExportErr(null);
+    try { const { blob, filename } = await api.exportHistory(); saveBlob(blob, filename); }
+    catch (e) { setExportErr((e as Error).message); } finally { setExporting(false); }
+  };
   const [d, setD] = useState<DashboardDto | null>(null); const [sel, setSel] = useState<AssetListItemDto | null>(null); const [filter, setFilter] = useState<string>("all");
   useEffect(() => { api.dashboard().then(setD); }, []);
   if (!d) return <p className="muted">Loading…</p>;
   const rows = d.assets.filter((a) => filter === "all" || a.compliance === filter);
   return (
     <>
-      <div className="row"><h2 className="grow">This week</h2><a className="btn ghost sm no-print" href="/api/v1/reports/history.xlsx">Export history (.xlsx)</a></div>
+      <div className="row"><h2 className="grow">This week</h2><button className="btn ghost sm no-print" disabled={exporting} onClick={exportHistory}>{exporting ? "Preparing…" : "Export history (.xlsx)"}</button></div>
+      {exportErr && <div className="hint bad no-print">{exportErr}</div>}
       <div className="kpis">
         <div className="kpi"><small>Assets tagged</small><div className="v">{d.assetsTagged}<span className="muted" style={{ fontSize: 14 }}> / {d.assetsTotal}</span></div><div className="d">{d.assetsTotal - d.assetsTagged} still untagged</div></div>
         <div className="kpi"><small>Overdue</small><div className={`v ${d.overdue ? "bad" : "ok"}`}>{d.overdue}</div><div className="d">need attention now</div></div>
@@ -66,7 +80,7 @@ export function AssetsPage() {
         <div className="card"><h5>Spreadsheet import — dry run first</h5>
           <div className="hint" style={{ marginBottom: 8 }}>Columns: name, site, category, location, make, model, serial, criticality, install_date, warranty_expiry. Unknown sites/categories and duplicate serials are reported line by line; nothing is written until a run has zero errors.</div>
           <textarea className="input mono" style={{ minHeight: 120 }} placeholder={"name,site,category,location,serial\nBoiler 1,Colombo,Pump,Plant room,B-001"} value={csv} onChange={(e) => setCsv(e.target.value)} />
-          <div className="row" style={{ marginTop: 10 }}><button className="btn ghost sm" disabled={!csv.trim()} onClick={() => api.importAssets(csv, true).then(setImp)}>Dry run</button><button className="btn primary sm" disabled={!imp || imp.errors.length > 0 || !imp.dryRun} onClick={() => api.importAssets(csv, false).then((r) => { setImp(r); load(); })}>Commit {imp?.created ?? ""} rows</button></div>
+          <div className="row" style={{ marginTop: 10 }}><button className="btn ghost sm" disabled={!csv.trim()} onClick={() => api.importAssets(csv, true).then(setImp)}>Dry run</button><button className="btn primary sm" disabled={!imp || imp.errors.length > 0 || !imp.dryRun} onClick={() => api.importAssets(csv, false).then((r) => { setImp(r); load(); }, (e) => setImp({ created: 0, skipped: 0, errors: [(e as Error).message], dryRun: true }))}>Commit {imp?.created ?? ""} rows</button></div>
           {imp && <div className={`hint ${imp.errors.length ? "bad" : "ok"}`} style={{ marginTop: 8 }}>{imp.dryRun ? "Dry run: " : "Committed: "}{imp.created} would be created, {imp.skipped} skipped.{imp.errors.map((e) => <div key={e}>· {e}</div>)}</div>}
         </div>
       )}

@@ -89,7 +89,12 @@ public sealed class AssetLoggerDbContext : DbContext
             e.HasIndex(x => new { x.TenantId, x.SubmissionId }).IsUnique().HasDatabaseName("ux_service_log_submission");
         });
         b.Entity<ChecklistResponse>(e => { e.ToTable("checklist_response"); e.Property(x => x.ValueNumeric).HasColumnType("numeric(18,4)"); });
-        b.Entity<MeterReading>(e => { e.ToTable("meter_reading"); e.Property(x => x.MeterType).HasConversion<short>(); e.Property(x => x.Value).HasColumnType("numeric(18,2)"); });
+        b.Entity<MeterReading>(e =>
+        {
+            e.ToTable("meter_reading"); e.Property(x => x.MeterType).HasConversion<short>(); e.Property(x => x.Value).HasColumnType("numeric(18,2)");
+            // Mirrors meter_reading.asset_id REFERENCES asset(id): lets EF insert a new asset before its registration baseline in one SaveChanges.
+            e.HasOne<Asset>().WithMany().HasForeignKey(x => x.AssetId);
+        });
         b.Entity<MeterReset>(e => { e.ToTable("meter_reset"); e.Property(x => x.MeterType).HasConversion<short>(); e.Property(x => x.OldValue).HasColumnType("numeric(18,2)"); e.Property(x => x.NewValue).HasColumnType("numeric(18,2)"); });
         b.Entity<Attachment>(e => { e.ToTable("attachment"); e.Property(x => x.Sha256).HasColumnType("char(64)"); });
         b.Entity<ScanEvent>(e => { e.ToTable("scan_event"); e.Property(x => x.Outcome).HasConversion<short>(); });
