@@ -21,6 +21,7 @@ VER = "019930a0-0000-7000-8000-000000000071"
 ITEM = lambda n: f"019930a0-0000-7000-8000-0000000000{n}"
 TECH = {"email": "ruwan@serendib.example", "pin": "2468"}
 ADMIN = {"email": "admin@serendib.example", "password": "Admin123!"}
+SUPERVISOR = {"email": "chaminda@serendib.example", "pin": "2468"}
 
 failures = []
 
@@ -107,7 +108,8 @@ c, s, _ = call("POST", "/api/v1/auth/session", ADMIN)
 if not check("admin password login -> 200", c == 200, f"{c} {s}"): sys.exit("cannot continue without an admin session")
 adm = s["accessToken"]
 c, d, _ = call("GET", "/api/v1/dashboard", token=adm)
-check("dashboard -> 200 with the 6 seeded assets", c == 200 and d.get("assetsTotal") == 6, f"{c} {str(d)[:160]}")
+SEEDED = {f"019930a0-0000-7000-8000-0000000000{n}" for n in range(41, 47)}   # registration checks add assets on every run
+check("dashboard -> 200 with the 6 seeded assets", c == 200 and SEEDED <= {a["id"] for a in d.get("assets") or []}, f"{c} {str(d)[:160]}")
 row = next((a for a in (d.get("assets") or []) if a["id"] == GEN), {})
 check("GEN-02 is Compliant after the capture", row.get("compliance") == "Compliant", row.get("compliance"))
 c, h, _ = call("GET", f"/api/v1/assets/{GEN}/history", token=adm)
@@ -116,6 +118,26 @@ check("history -> 200, newest entry is this capture", top.get("logId") == (r1 or
 check("history entry has the reading and a received photo",
       [x["value"] for x in top.get("readings", [])] == [meter] and any(a["received"] for a in top.get("attachments", [])))
 c, _, _ = call("GET", "/api/v1/tags", token=tech); check("technician on a manage route -> 403", c == 403, c)
+
+print("\n[registration policy] (KI-02)")
+SITE, PUMP = "019930a0-0000-7000-8000-000000000011", "019930a0-0000-7000-8000-000000000036"
+def new_asset(name, tag_id=None, **extra):
+    dto = {"name": name, "siteId": SITE, "categoryId": PUMP, "location": None, "make": None, "model": None, "serialNumber": None,
+           "criticality": "Medium", "installDate": None, "warrantyExpiry": None, "bindTagId": tag_id, "parentAssetId": None}
+    dto.update(extra); return dto
+c, j, _ = call("POST", "/api/v1/assets", new_asset("Smoke: technician attempt"), tech); check("technician registering an asset -> 403", c == 403, f"{c} {j}")
+c, s, _ = call("POST", "/api/v1/auth/pin", SUPERVISOR)
+if check("supervisor PIN login -> 200 (role Supervisor)", c == 200 and s.get("role") == "Supervisor", f"{c} {s}"):
+    sup = s["accessToken"]
+    c, b, _ = call("POST", "/api/v1/tags/batches", {"quantity": 1, "assetId": None}, adm)   # a blank pool tag, as stuck on the machine
+    pool = b["tags"][0] if c == 200 else None
+    name = f"Smoke pump {uuid.uuid4().hex[:6]}"
+    c, j, _ = call("POST", "/api/v1/assets", new_asset(name, pool and pool["id"]), sup)
+    check("supervisor registers an asset and binds the pool tag -> 201", c == 201 and isinstance(j, dict) and j.get("id"), f"{c} {j}")
+    if pool:
+        c, j, _ = call("GET", f"/api/v1/scan/{pool['token']}")
+        check("the bound tag now resolves to the new asset", c == 200 and (j.get("asset") or {}).get("name") == name, f"{c} {str(j)[:160]}")
+    c, _, _ = call("GET", "/api/v1/tags", token=sup); check("supervisor on a manage route -> 403", c == 403, c)
 
 print("\n[history export] (KI-04)")
 def fetch_raw(path, token=None):

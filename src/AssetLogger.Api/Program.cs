@@ -56,6 +56,8 @@ builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme).AddJw
 builder.Services.AddAuthorizationBuilder()
     .AddPolicy("capture", p => p.RequireRole("Admin", "OpsManager", "Supervisor", "Technician", "Contractor"))
     .AddPolicy("manage", p => p.RequireRole("Admin", "OpsManager"))
+    // Walk-around registration: supervisors tag and register machines on site; technicians capture only (KI-02).
+    .AddPolicy("register", p => p.RequireRole("Admin", "OpsManager", "Supervisor"))
     .AddPolicy("configure", p => p.RequireRole("Admin"))
     .AddPolicy("read", p => p.RequireAuthenticatedUser());
 

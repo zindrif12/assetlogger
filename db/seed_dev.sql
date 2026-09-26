@@ -1,5 +1,5 @@
 -- AssetLogger · development seed (idempotent). Demo tenant "Serendib Grand Hotel".
--- Passwords/PINs below are PBKDF2 hashes produced by the API's hasher for: admin password "Admin123!" and technician PIN "2468".
+-- Passwords/PINs below are PBKDF2 hashes produced by the API's hasher for: admin password "Admin123!" and PIN "2468" (technician ruwan, supervisor chaminda).
 -- Regenerate with:  dotnet run --project src/AssetLogger.Api -- hash "Admin123!"
 BEGIN;
 
@@ -15,7 +15,9 @@ INSERT INTO app_user (id, tenant_id, full_name, email, role, password_hash, pin_
   'PBKDF2$100000$c2VlZC1zYWx0LWFkbWluLTAx$REPLACE_WITH_REAL_HASH', NULL),
  ('019930a0-0000-7000-8000-000000000022', '019930a0-0000-7000-8000-000000000001', 'Ruwan Weerasinghe', 'ruwan@serendib.example', 3,
   NULL, 'PBKDF2$100000$c2VlZC1zYWx0LXBpbi0wMDE=$REPLACE_WITH_REAL_HASH'),
- ('019930a0-0000-7000-8000-000000000023', '019930a0-0000-7000-8000-000000000001', 'Nimal Perera', 'nimal@serendib.example', 3, NULL, NULL)
+ ('019930a0-0000-7000-8000-000000000023', '019930a0-0000-7000-8000-000000000001', 'Nimal Perera', 'nimal@serendib.example', 3, NULL, NULL),
+ ('019930a0-0000-7000-8000-000000000024', '019930a0-0000-7000-8000-000000000001', 'Chaminda Fernando', 'chaminda@serendib.example', 2,
+  NULL, 'PBKDF2$100000$c2VlZC1zYWx0LXBpbi0wMDI=$REPLACE_WITH_REAL_HASH')
 ON CONFLICT (id) DO NOTHING;
 
 INSERT INTO asset_category (id, tenant_id, name, meter_type) VALUES

@@ -11,6 +11,10 @@ export class ApiError extends Error {
 export function getSession(): T.SessionDto | null {
   try { const s = localStorage.getItem(SESSION_KEY); if (!s) return null; const p = JSON.parse(s) as T.SessionDto; return new Date(p.expiresAt) > new Date() ? p : null; } catch { return null; }
 }
+// Mirrors the API's "register" policy (Program.cs): who may register assets and bind tags.
+export const REGISTER_ROLES = ["Admin", "OpsManager", "Supervisor"];
+export const canRegister = (s: T.SessionDto | null) => !!s && REGISTER_ROLES.includes(s.role);
+
 export function setSession(s: T.SessionDto | null) { if (s) localStorage.setItem(SESSION_KEY, JSON.stringify(s)); else localStorage.removeItem(SESSION_KEY); }
 
 // `accept`: non-2xx statuses whose JSON body is a normal result for this route (e.g. 404/410 ScanContextDto), not an error.

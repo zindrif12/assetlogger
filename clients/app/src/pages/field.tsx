@@ -192,11 +192,13 @@ export function QueuePage() {
 
 // ---------------- /login — PIN for technicians, password for managers ----------------
 export function LoginPage() {
-  const nav = useNavigate(); const next = new URLSearchParams(location.search).get("next") ?? "/queue";
+  // Honour an explicit in-app `next` for every role (e.g. /t/{token}/capture, /register?tag=…); "//host" is not in-app.
+  const nav = useNavigate(); const nextParam = new URLSearchParams(location.search).get("next");
+  const next = nextParam && nextParam.startsWith("/") && !nextParam.startsWith("//") ? nextParam : null;
   const [mode, setMode] = useState<"pin" | "password">("pin"); const [email, setEmail] = useState(localStorage.getItem("al.email") ?? ""); const [secret, setSecret] = useState(""); const [err, setErr] = useState<string | null>(null); const [busy, setBusy] = useState(false);
   const go = async () => {
     setBusy(true); setErr(null);
-    try { const s = mode === "pin" ? await api.loginPin(email, secret) : await api.login(email, secret); setSession(s); localStorage.setItem("al.email", email); nav(s.role === "Admin" || s.role === "OpsManager" ? (next.startsWith("/t/") ? next : "/admin") : next, { replace: true }); }
+    try { const s = mode === "pin" ? await api.loginPin(email, secret) : await api.login(email, secret); setSession(s); localStorage.setItem("al.email", email); nav(next ?? (s.role === "Admin" || s.role === "OpsManager" ? "/admin" : "/queue"), { replace: true }); }
     catch (e) { setErr(e instanceof ApiError && e.status === 401 ? "That didn't match. Try again." : (e as Error).message); }
     finally { setBusy(false); }
   };

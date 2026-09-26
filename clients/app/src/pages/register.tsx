@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { api, getSession } from "../api/client";
+import { api, canRegister, getSession, setSession } from "../api/client";
 import type { MetaDto } from "../api/types";
 import { Icon } from "../components/ui";
 import { Shell } from "./field";
@@ -22,7 +22,8 @@ export function RegisterPage() {
   const session = getSession(); const [meta, setMeta] = useState<MetaDto | null>(null); const [step, setStep] = useState<0 | 1>(0);
   const [cat, setCat] = useState<MetaDto["categories"][number] | null>(null); const [f, setF] = useState<Record<string, string>>({ siteId: "", name: "", location: "" });
   const [busy, setBusy] = useState(false); const [err, setErr] = useState<string | null>(null);
-  useEffect(() => { if (!session) nav(`/login?next=${encodeURIComponent(location.pathname + location.search)}`, { replace: true }); else api.meta().then((m) => { setMeta(m); setF((s) => ({ ...s, siteId: m.sites[0]?.id ?? "" })); }); }, [session, nav]);
+  const allowed = canRegister(session);
+  useEffect(() => { if (!session) nav(`/login?next=${encodeURIComponent(location.pathname + location.search)}`, { replace: true }); else if (allowed) api.meta().then((m) => { setMeta(m); setF((s) => ({ ...s, siteId: m.sites[0]?.id ?? "" })); }); }, [session, allowed, nav]);
   const set = (k: string, v: string) => setF((s) => ({ ...s, [k]: v }));
   const pack = cat ? PACKS[cat.name] ?? PACKS.Pump : [];
   const filled = [f.location, f.make, f.model, f.serialNumber, f.installDate, f.warrantyExpiry].filter(Boolean).length;
@@ -36,6 +37,11 @@ export function RegisterPage() {
     } catch (e) { setErr((e as Error).message); } finally { setBusy(false); }
   };
 
+  if (session && !allowed) return (
+    <Shell title="Register asset"><div className="status"><div className="ring warn"><Icon n="tag" s={40} /></div><h3>Ask a supervisor to register this asset</h3>
+      <p>Registering assets and binding tags needs a supervisor or manager. You're signed in as {session.fullName} ({session.role}).</p>
+      <button className="btn ghost" onClick={() => { const back = location.pathname + location.search; setSession(null); nav(`/login?next=${encodeURIComponent(back)}`, { replace: true }); }}>Sign in as someone else</button></div></Shell>
+  );
   if (!meta) return <Shell title="Register asset"><div className="status"><p>…</p></div></Shell>;
   if (step === 0) return (
     <Shell title="Register asset" sub={tagId ? "Binding this tag" : "New asset"}>

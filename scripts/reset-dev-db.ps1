@@ -1,7 +1,8 @@
 <#
 .SYNOPSIS
   Drops and recreates the local development database, applies every migration and the dev seed, and sets the
-  demo credentials (admin@serendib.example / Admin123!, ruwan@serendib.example / PIN 2468) using the API's own hasher.
+  demo credentials using the API's own hasher: admin@serendib.example / Admin123! (Admin), ruwan@serendib.example / PIN 2468
+  (Technician), chaminda@serendib.example / PIN 2468 (Supervisor).
 
 .EXAMPLE
   powershell -ExecutionPolicy Bypass -File scripts/reset-dev-db.ps1
@@ -80,9 +81,9 @@ $adminHash = Get-Hash $AdminPassword
 $pinHash = Get-Hash $TechnicianPin
 # PBKDF2$<iterations>$<base64>$<base64> contains no single quotes, so it is safe as a SQL literal.
 Invoke-Psql $Database @("-c", "UPDATE app_user SET password_hash = '$adminHash' WHERE email = 'admin@serendib.example';")
-Invoke-Psql $Database @("-c", "UPDATE app_user SET pin_hash = '$pinHash' WHERE email = 'ruwan@serendib.example';")
+Invoke-Psql $Database @("-c", "UPDATE app_user SET pin_hash = '$pinHash' WHERE email IN ('ruwan@serendib.example', 'chaminda@serendib.example');")
 
 Write-Host "==> Check"
 Invoke-Psql $Database @("-A", "-t", "-c", 'SELECT ''asset 41 name bytes (hex): '' || encode(convert_to(name, ''UTF8''), ''hex'') FROM asset WHERE id = ''019930a0-0000-7000-8000-000000000041'';')
-Invoke-Psql $Database @("-A", "-t", "-c", 'SELECT email || '': '' || CASE WHEN password_hash LIKE ''PBKDF2$%'' THEN ''password '' ELSE '''' END || CASE WHEN pin_hash LIKE ''PBKDF2$%'' THEN ''pin'' ELSE '''' END FROM app_user WHERE email IN (''admin@serendib.example'', ''ruwan@serendib.example'') ORDER BY email;')
-Write-Host "==> Done. Sign in as admin@serendib.example / $AdminPassword or ruwan@serendib.example / PIN $TechnicianPin."
+Invoke-Psql $Database @("-A", "-t", "-c", 'SELECT email || '': '' || CASE WHEN password_hash LIKE ''PBKDF2$%'' THEN ''password '' ELSE '''' END || CASE WHEN pin_hash LIKE ''PBKDF2$%'' THEN ''pin'' ELSE '''' END FROM app_user WHERE email IN (''admin@serendib.example'', ''ruwan@serendib.example'', ''chaminda@serendib.example'') ORDER BY email;')
+Write-Host "==> Done. Sign in as admin@serendib.example / $AdminPassword, ruwan@serendib.example / PIN $TechnicianPin (technician) or chaminda@serendib.example / PIN $TechnicianPin (supervisor)."

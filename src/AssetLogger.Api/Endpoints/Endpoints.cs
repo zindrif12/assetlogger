@@ -144,7 +144,7 @@ public static class AssetEndpoints
             audit.Record(tenantId, "asset", asset.Id, "created", http.User.UserId(), dto);
             await db.SaveChangesAsync(ct);
             return Results.Created($"/api/v1/assets/{asset.Id}", new { asset.Id });
-        }).RequireAuthorization("manage");
+        }).RequireAuthorization("register");
 
         // CSV import with dry-run. Columns: name,site,category,location,make,model,serial,criticality,install_date,warranty_expiry
         g.MapPost("/assets/import", async (HttpRequest req, AssetLoggerDbContext db, AuditService audit, HttpContext http, bool dryRun, CancellationToken ct) =>
