@@ -88,7 +88,7 @@ cd deploy && cp .env.example .env && $EDITOR .env      # domain, passwords, JWT 
 docker compose up -d --build
 docker compose exec postgres psql -U postgres -d assetlogger -f /db/seed_dev.sql   # optional demo data
 ```
-`migrate` applies any `db/migrations/*.sql` not yet in `schema_migration` before the API starts; the API connects as `assetlogger_app`, which has no UPDATE/DELETE on evidence tables. Caddy fetches the TLS certificate. Nightly `pg_dump` lands in the `backups` volume — point rclone at it for off-box copies.
+`migrate` applies any `db/migrations/*.sql` not yet in `schema_migration` before the API starts. The runner owns the bookkeeping: it creates `schema_migration` if needed and applies each file with `psql --single-transaction` together with the INSERT of its version, so a failed migration rolls back and leaves no record (`scripts/reset-dev-db.ps1` does the same). Migration files therefore contain no `BEGIN`/`COMMIT` and no `schema_migration` statements; the runner refuses a file with its own transaction control. the API connects as `assetlogger_app`, which has no UPDATE/DELETE on evidence tables. Caddy fetches the TLS certificate. Nightly `pg_dump` lands in the `backups` volume — point rclone at it for off-box copies.
 
 Leaving `R2__AccountId` empty makes the API use the local-disk object store (`/data/blobs`), which is fine for a pilot; add R2 keys to switch without a code change.
 

@@ -1,8 +1,9 @@
 -- AssetLogger · migration 0001 · initial schema (Phase 1, with Phase 2 columns reserved)
 -- Applied by the deploy-time migration step as role assetlogger_migrator. The application connects as assetlogger_app.
 -- Conventions: uuid v7 keys, timestamptz in UTC, snake_case, enums as smallint (mirrors the C# enums).
-
-BEGIN;
+-- Transactions and bookkeeping belong to the runner (deploy/docker-compose.yml migrate, scripts/reset-dev-db.ps1): it applies
+-- each file with psql --single-transaction and records the version in schema_migration in that same transaction.
+-- So no BEGIN/COMMIT and no schema_migration statements in migration files.
 
 CREATE EXTENSION IF NOT EXISTS pgcrypto;
 
@@ -300,8 +301,3 @@ GRANT SELECT, INSERT, UPDATE ON tenant, site, app_user, asset_category, asset, l
 GRANT SELECT, INSERT ON service_log, checklist_response, meter_reading, meter_reset, scan_event, audit_event TO assetlogger_app;
 GRANT SELECT, INSERT, UPDATE (received) ON attachment TO assetlogger_app;   -- the one mutable bit: upload confirmation
 -- No DELETE anywhere for the app role. No UPDATE on evidence tables.
-
-CREATE TABLE schema_migration (version varchar(20) PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now());
-INSERT INTO schema_migration(version) VALUES ('0001');
-
-COMMIT;

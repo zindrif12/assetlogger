@@ -34,6 +34,9 @@ services:
     healthcheck: { test: ["CMD", "wget", "-qO-", "http://localhost:8080/healthz"], interval: 30s, timeout: 5s, retries: 3 }
 
   # Runs every db/migrations/*.sql not yet in schema_migration, as the migrator (owner) role, then exits.
+  # The runner owns the bookkeeping: each file and the INSERT of its version run in ONE transaction (--single-transaction),
+  # so a failed migration rolls back and leaves no record. Files must not contain their own BEGIN/COMMIT (checked below).
+  # Keep in step with scripts/reset-dev-db.ps1.
   migrate:
     image: postgres:16-alpine
     volumes: [ "../db:/db:ro" ]
@@ -42,11 +45,14 @@ services:
     command:
       - |
         set -e
-        psql -h postgres -U postgres -d assetlogger -v ON_ERROR_STOP=1 -c "CREATE TABLE IF NOT EXISTS schema_migration(version varchar(20) PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now());"
-        for f in /db/migrations/*.sql; do v=$$(basename $$f | cut -d_ -f1)
-          if [ "$$(psql -h postgres -U postgres -d assetlogger -tAc "SELECT 1 FROM schema_migration WHERE version='$$v'")" != "1" ]; then
-            echo "applying $$f"; psql -h postgres -U postgres -d assetlogger -v ON_ERROR_STOP=1 -f $$f
-          else echo "skip $$v"; fi; done
+        psql -h postgres -U postgres -d assetlogger -v ON_ERROR_STOP=1 -qc "CREATE TABLE IF NOT EXISTS schema_migration(version varchar(20) PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now());"
+        for f in /db/migrations/*.sql; do
+          v=$$(basename "$$f" | cut -d_ -f1)
+          if [ "$$(psql -h postgres -U postgres -d assetlogger -tAc "SELECT 1 FROM schema_migration WHERE version='$$v'")" = "1" ]; then echo "skip $$v"; continue; fi
+          if grep -Eiq '^[[:space:]]*(BEGIN|COMMIT|ROLLBACK|START[[:space:]]+TRANSACTION)[[:space:]]*;' "$$f"; then echo "refusing $$f: it has its own transaction control; the runner provides the transaction" >&2; exit 1; fi
+          echo "applying $$f"
+          psql -h postgres -U postgres -d assetlogger -v ON_ERROR_STOP=1 -q --single-transaction -f "$$f" -c "INSERT INTO schema_migration(version) VALUES ('$$v');"
+        done
         psql -h postgres -U postgres -d assetlogger -c "ALTER ROLE assetlogger_app PASSWORD '${APP_DB_PASSWORD}';"
     depends_on:
       postgres: { condition: service_healthy }

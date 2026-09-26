@@ -18,7 +18,7 @@ jobs:
       - run: dotnet test tests/AssetLogger.Domain.Tests -c Release --no-build --logger trx
       - name: schema applies cleanly + seed
         run: |
-          for f in db/migrations/*.sql; do PGPASSWORD=postgres psql -h localhost -U postgres -d assetlogger -v ON_ERROR_STOP=1 -f $f; done
+          for f in db/migrations/*.sql; do PGPASSWORD=postgres psql -h localhost -U postgres -d assetlogger -v ON_ERROR_STOP=1 --single-transaction -f $f; done
           PGPASSWORD=postgres psql -h localhost -U postgres -d assetlogger -v ON_ERROR_STOP=1 -f db/seed_dev.sql
   client:
     runs-on: ubuntu-latest

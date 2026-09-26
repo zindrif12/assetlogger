@@ -48,12 +48,20 @@ Write-Host "==> Recreating database '$Database' on ${DbHost}:$Port"
 Invoke-Psql "postgres" @("-c", "DROP DATABASE IF EXISTS $Database WITH (FORCE);")
 Invoke-Psql "postgres" @("-c", "CREATE DATABASE $Database ENCODING 'UTF8' TEMPLATE template0;")
 
+# Migrations: same rules as deploy/docker-compose.yml's migrate job. The runner owns the bookkeeping: each file not yet in
+# schema_migration is applied together with the INSERT of its version in ONE transaction (--single-transaction), so a
+# failed migration rolls back and leaves no record. Files must not contain their own BEGIN/COMMIT.
+Invoke-Psql $Database @("-c", "CREATE TABLE IF NOT EXISTS schema_migration(version varchar(20) PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now());")
 foreach ($m in Get-ChildItem (Join-Path $root "db\migrations\*.sql") | Sort-Object Name) {
+    $version = $m.BaseName.Split("_")[0]   # prefix before the first "_", as the compose job's `cut -d_ -f1`
+    $applied = & $Psql -h $DbHost -p $Port -U $User -d $Database -tAc "SELECT 1 FROM schema_migration WHERE version = '$version';"
+    if ($LASTEXITCODE -ne 0) { throw "psql failed reading schema_migration" }
+    if ("$applied".Trim() -eq "1") { Write-Host "==> Migration $($m.Name): skip (already recorded)"; continue }
+    if (Select-String -Path $m.FullName -Pattern '^\s*(BEGIN|COMMIT|ROLLBACK|START\s+TRANSACTION)\s*;' -Quiet) {
+        throw "Refusing $($m.Name): it has its own transaction control; the runner provides the transaction."
+    }
     Write-Host "==> Migration $($m.Name)"
-    Invoke-Psql $Database @("-f", $m.FullName)
-    # Record the version the same way deploy/docker-compose.yml's migrate job looks it up (prefix before the first "_").
-    $version = $m.BaseName.Split("_")[0]
-    Invoke-Psql $Database @("-c", "INSERT INTO schema_migration(version) VALUES ('$version') ON CONFLICT DO NOTHING;")
+    Invoke-Psql $Database @("--single-transaction", "-f", $m.FullName, "-c", "INSERT INTO schema_migration(version) VALUES ('$version');")
 }
 
 Write-Host "==> Seed db\seed_dev.sql"
