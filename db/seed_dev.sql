@@ -50,7 +50,7 @@ ON CONFLICT (id) DO NOTHING;
 INSERT INTO checklist_template (id, tenant_id, category_id, name, purpose) VALUES
  ('019930a0-0000-7000-8000-000000000061', '019930a0-0000-7000-8000-000000000001', '019930a0-0000-7000-8000-000000000031', '500-hour service', 0)
 ON CONFLICT (id) DO NOTHING;
--- Created as a draft, filled, then published: the database refuses items on a published version (migration 0003).
+-- Created as a draft, filled, then published: the database refuses items on a published version (migration 0002).
 -- Re-running the seed skips the items once the version is published.
 INSERT INTO checklist_template_version (id, tenant_id, template_id, version) VALUES
  ('019930a0-0000-7000-8000-000000000071', '019930a0-0000-7000-8000-000000000001', '019930a0-0000-7000-8000-000000000061', 1)
