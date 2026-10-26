@@ -1,39 +1,93 @@
 name: ci
 on: { push: { branches: [main] }, pull_request: {} }
+concurrency: { group: "ci-${{ github.ref }}", cancel-in-progress: true }
+permissions: { contents: read }
+
 jobs:
-  dotnet:
+  # The whole CLAUDE.md gate, in order, plus the database guarantee tests:
+  # build (0 warnings) -> test -> client build -> reset DB -> guarantees -> API as the app role -> smoke.
+  gate:
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     services:
       postgres:
-        image: postgres:16-alpine
-        env: { POSTGRES_PASSWORD: postgres, POSTGRES_DB: assetlogger }
+        image: postgres:16-alpine          # the production image (deploy/docker-compose.yml)
+        env: { POSTGRES_PASSWORD: postgres }
         ports: ["5432:5432"]
         options: --health-cmd "pg_isready -U postgres" --health-interval 5s --health-retries 10
+    env:
+      PGHOST: localhost
+      PGUSER: postgres
+      PGPASSWORD: postgres
+      DOTNET_CONFIGURATION: Release
+      DOTNET_NOLOGO: "1"
+      DOTNET_CLI_TELEMETRY_OPTOUT: "1"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-dotnet@v4
         with: { dotnet-version: 8.0.x }
-      - run: dotnet restore
-      - run: dotnet build -c Release --no-restore
-      - run: dotnet test tests/AssetLogger.Domain.Tests -c Release --no-build --logger trx
-      - name: schema applies cleanly + seed
-        run: |
-          for f in db/migrations/*.sql; do PGPASSWORD=postgres psql -h localhost -U postgres -d assetlogger -v ON_ERROR_STOP=1 --single-transaction -f $f; done
-          PGPASSWORD=postgres psql -h localhost -U postgres -d assetlogger -v ON_ERROR_STOP=1 -f db/seed_dev.sql
-  client:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with: { node-version: 22, cache: npm, cache-dependency-path: clients/app/package-lock.json }
-      - run: npm ci
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+
+      - name: 1 · dotnet build (warnings are errors)
+        run: dotnet build AssetLogger.sln -c Release -warnaserror
+      - name: 2 · dotnet test
+        run: dotnet test AssetLogger.sln -c Release --no-build --logger trx --results-directory test-results
+      - name: 3 · client build (tsc + vite)
         working-directory: clients/app
-      - run: npm run build
-        working-directory: clients/app
+        run: npm ci --no-audit --no-fund && npm run build
+
+      - name: 4 · reset database (migrations + seed + demo credentials)
+        run: sh scripts/reset-db.sh assetlogger
+      - name: 4a · migrations are idempotent (a second run applies nothing)
+        run: PGDATABASE=assetlogger sh db/migrate.sh | tee migrate-again.log && grep -q '(0 applied)' migrate-again.log
+      - name: 4b · the runner refuses a migration with its own BEGIN/COMMIT
+        run: |
+          mkdir -p "$RUNNER_TEMP/bad" && printf 'BEGIN;\nSELECT 1;\nCOMMIT;\n' > "$RUNNER_TEMP/bad/9999_bad.sql"
+          if PGDATABASE=assetlogger sh db/migrate.sh "$RUNNER_TEMP/bad"; then echo "runner accepted a migration with BEGIN/COMMIT" >&2; exit 1; fi
+          test -z "$(psql -d assetlogger -qAt -c "SELECT 1 FROM schema_migration WHERE version = '9999'")"
+      - name: 4b · the runner refuses two migrations with the same version
+        run: |
+          mkdir -p "$RUNNER_TEMP/dup" && printf 'SELECT 1;\n' > "$RUNNER_TEMP/dup/9998_a.sql" && printf 'SELECT 2;\n' > "$RUNNER_TEMP/dup/9998_b.sql"
+          if PGDATABASE=assetlogger sh db/migrate.sh "$RUNNER_TEMP/dup"; then echo "runner accepted two migrations numbered 9998" >&2; exit 1; fi
+      - name: 4c · database guarantees (append-only, frozen templates, one active tag, unique submissions, non-negative meters)
+        run: psql -d assetlogger -v ON_ERROR_STOP=1 -f db/tests/guarantees.sql
+
+      - name: 5 · start the API as assetlogger_app (append-only grants), serving the built client
+        run: |
+          psql -d assetlogger -v ON_ERROR_STOP=1 -qc "ALTER ROLE assetlogger_app PASSWORD 'ci-throwaway-not-a-secret'"
+          nohup dotnet run -c Release --no-build --no-launch-profile --project src/AssetLogger.Api > api.log 2>&1 &
+          for i in $(seq 1 60); do curl -sf http://localhost:8080/readyz && exit 0; sleep 1; done
+          echo "API not ready after 60 s" >&2; tail -50 api.log; exit 1
+        env:
+          ASPNETCORE_ENVIRONMENT: Development        # local blob store + /dev-blob, as on a developer machine
+          ASPNETCORE_URLS: http://localhost:8080
+          ConnectionStrings__Postgres: Host=localhost;Port=5432;Database=assetlogger;Username=assetlogger_app;Password=ci-throwaway-not-a-secret
+          PublicBaseUrl: http://localhost:8080
+          LocalStore__Root: ${{ runner.temp }}/blobs
+          ASPNETCORE_WEBROOT: ${{ github.workspace }}/clients/app/dist
+      - name: 5 · smoke
+        run: python scripts/smoke.py --base http://localhost:8080
+      - name: 5a · the API never hit a permission error (it only does what the app role may)
+        run: "! grep -E '42501|permission denied' api.log"
+
+      - name: upload logs and test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gate-logs
+          path: |
+            api.log
+            test-results/
+          if-no-files-found: ignore
+
+  # The production image builds on every PR, not only after merge.
   image:
-    needs: [dotnet, client]
-    if: github.ref == 'refs/heads/main'
+    needs: [gate]
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - run: docker build -f deploy/Dockerfile -t assetlogger/api:${{ github.sha }} .

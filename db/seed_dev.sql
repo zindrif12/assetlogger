@@ -50,16 +50,22 @@ ON CONFLICT (id) DO NOTHING;
 INSERT INTO checklist_template (id, tenant_id, category_id, name, purpose) VALUES
  ('019930a0-0000-7000-8000-000000000061', '019930a0-0000-7000-8000-000000000001', '019930a0-0000-7000-8000-000000000031', '500-hour service', 0)
 ON CONFLICT (id) DO NOTHING;
-INSERT INTO checklist_template_version (id, tenant_id, template_id, version, published_at) VALUES
- ('019930a0-0000-7000-8000-000000000071', '019930a0-0000-7000-8000-000000000001', '019930a0-0000-7000-8000-000000000061', 1, now())
+-- Created as a draft, filled, then published: the database refuses items on a published version (migration 0003).
+-- Re-running the seed skips the items once the version is published.
+INSERT INTO checklist_template_version (id, tenant_id, template_id, version) VALUES
+ ('019930a0-0000-7000-8000-000000000071', '019930a0-0000-7000-8000-000000000001', '019930a0-0000-7000-8000-000000000061', 1)
 ON CONFLICT (id) DO NOTHING;
-INSERT INTO checklist_item (id, tenant_id, version_id, sequence, prompt, type, is_mandatory, min, max, choices) VALUES
+INSERT INTO checklist_item (id, tenant_id, version_id, sequence, prompt, type, is_mandatory, min, max, choices)
+SELECT id::uuid, tenant_id::uuid, version_id::uuid, sequence, prompt, type::smallint, is_mandatory, min::numeric, max::numeric, choices::jsonb FROM (VALUES
  ('019930a0-0000-7000-8000-000000000081', '019930a0-0000-7000-8000-000000000001', '019930a0-0000-7000-8000-000000000071', 1, 'Oil level within marks?', 0, true, NULL, NULL, '[]'),
  ('019930a0-0000-7000-8000-000000000082', '019930a0-0000-7000-8000-000000000001', '019930a0-0000-7000-8000-000000000071', 2, 'Coolant temperature (°C)', 1, true, 60, 95, '[]'),
  ('019930a0-0000-7000-8000-000000000083', '019930a0-0000-7000-8000-000000000001', '019930a0-0000-7000-8000-000000000071', 3, 'Photograph belt condition', 4, true, NULL, NULL, '[]'),
  ('019930a0-0000-7000-8000-000000000084', '019930a0-0000-7000-8000-000000000001', '019930a0-0000-7000-8000-000000000071', 4, 'Air filter', 2, false, NULL, NULL, '["OK","Cleaned","Replaced"]'),
  ('019930a0-0000-7000-8000-000000000085', '019930a0-0000-7000-8000-000000000001', '019930a0-0000-7000-8000-000000000071', 5, 'Notes', 3, false, NULL, NULL, '[]')
+) AS i (id, tenant_id, version_id, sequence, prompt, type, is_mandatory, min, max, choices)
+WHERE NOT EXISTS (SELECT 1 FROM checklist_template_version WHERE id = '019930a0-0000-7000-8000-000000000071' AND published_at IS NOT NULL)
 ON CONFLICT (id) DO NOTHING;
+UPDATE checklist_template_version SET published_at = now() WHERE id = '019930a0-0000-7000-8000-000000000071' AND published_at IS NULL;
 
 -- Schedules so the compliance status has something to compute (GEN-02 overdue, chiller due soon, lift fine)
 INSERT INTO maintenance_schedule (id, tenant_id, asset_id, template_id, name, trigger, interval_days, meter_type, meter_interval, last_completed_at, last_completed_meter, next_due_at, next_due_meter) VALUES
