@@ -91,6 +91,150 @@ public static class AuthEndpoints
 }
 
 // =====================================================================
+// USERS — Admin-managed accounts (design note 0001, section 1). No credential is ever returned, logged or audited.
+// =====================================================================
+public static class UserEndpoints
+{
+    private const string EmailConstraint = "app_user_tenant_id_email_key";
+
+    public static void Map(WebApplication app)
+    {
+        var g = app.MapGroup("/api/v1/users").RequireAuthorization("configure").WithTags("Users");
+
+        g.MapGet("", async (AssetLoggerDbContext db, bool? includeInactive, CancellationToken ct) =>
+        {
+            var q = db.Users.AsQueryable();
+            if (includeInactive != true) q = q.Where(u => u.IsActive);
+            return Results.Ok((await q.OrderBy(u => u.FullName).ThenBy(u => u.Email).ToListAsync(ct)).Select(ToDto).ToList());
+        });
+
+        g.MapPost("", async (CreateUserDto dto, AssetLoggerDbContext db, IPasswordHasher hasher, AuditService audit, HttpContext http, CancellationToken ct) =>
+        {
+            var tenantId = http.User.TenantId();
+            var user = AppUser.Create(tenantId, dto.FullName, dto.Email, ParseRole(dto.Role), dto.Phone);
+            if (await db.Users.AnyAsync(u => u.Email == user.Email, ct)) throw DuplicateEmail();   // Create lower-cases the email
+            if (!string.IsNullOrEmpty(dto.Password)) { CredentialPolicy.ValidatePassword(dto.Password); user.SetPasswordHash(hasher.Hash(dto.Password)); }
+            if (!string.IsNullOrEmpty(dto.Pin)) { CredentialPolicy.ValidatePin(dto.Pin); user.SetPinHash(hasher.Hash(dto.Pin)); }
+            user.EnsureCanSignIn();
+            db.Users.Add(user);
+            audit.Record(tenantId, "app_user", user.Id, "created", http.User.UserId(), new { role = user.Role.ToString(), hasPassword = user.HasPassword, hasPin = user.HasPin });
+            try { await db.SaveChangesAsync(ct); }
+            catch (DbUpdateException e) when (IsDuplicateEmail(e)) { throw DuplicateEmail(); }   // lost a race to another Admin creating the same email
+            return Results.Created($"/api/v1/users/{user.Id}", ToDto(user));
+        });
+
+        g.MapPut("/{id:guid}", async (Guid id, UpdateUserDto dto, AssetLoggerDbContext db, AuditService audit, HttpContext http, CancellationToken ct) =>
+        {
+            var tenantId = http.User.TenantId(); var actor = http.User.UserId(); var role = ParseRole(dto.Role);
+            var user = await WithAdminLock(db, tenantId, async () =>
+            {
+                var u = await Find(db, id, ct);
+                var (name, phone, from) = (u.FullName, u.Phone, u.Role);
+                if (role != from)
+                {
+                    if (id == actor) throw new DomainException("user.self", "You cannot change your own role.");
+                    if (u.IsActive && from == Role.Admin) await EnsureAnotherActiveAdmin(db, id, ct);
+                }
+                u.Rename(dto.FullName, dto.Phone);
+                u.ChangeRole(role);
+                if (name != u.FullName || phone != u.Phone)
+                    audit.Record(tenantId, "app_user", id, "updated", actor, new { before = new { fullName = name, phone }, after = new { fullName = u.FullName, phone = u.Phone } });
+                if (from != u.Role)
+                    audit.Record(tenantId, "app_user", id, "role_changed", actor, new { from = from.ToString(), to = u.Role.ToString() });
+                await db.SaveChangesAsync(ct);
+                return u;
+            }, ct);
+            return Results.Ok(ToDto(user));
+        });
+
+        g.MapPost("/{id:guid}/pin", async (Guid id, SetPinDto dto, AssetLoggerDbContext db, IPasswordHasher hasher, AuditService audit, HttpContext http, CancellationToken ct) =>
+        {
+            var user = await Find(db, id, ct);
+            CredentialPolicy.ValidatePin(dto.Pin);
+            user.SetPinHash(hasher.Hash(dto.Pin));
+            audit.Record(user.TenantId, "app_user", id, "pin_set", http.User.UserId());
+            await db.SaveChangesAsync(ct);
+            return Results.NoContent();
+        });
+
+        g.MapPost("/{id:guid}/password", async (Guid id, SetPasswordDto dto, AssetLoggerDbContext db, IPasswordHasher hasher, AuditService audit, HttpContext http, CancellationToken ct) =>
+        {
+            var user = await Find(db, id, ct);
+            CredentialPolicy.ValidatePassword(dto.Password);
+            user.SetPasswordHash(hasher.Hash(dto.Password));
+            audit.Record(user.TenantId, "app_user", id, "password_set", http.User.UserId());
+            await db.SaveChangesAsync(ct);
+            return Results.NoContent();
+        });
+
+        g.MapPost("/{id:guid}/deactivate", async (Guid id, AssetLoggerDbContext db, AuditService audit, HttpContext http, CancellationToken ct) =>
+        {
+            var tenantId = http.User.TenantId(); var actor = http.User.UserId();
+            await WithAdminLock(db, tenantId, async () =>
+            {
+                var u = await Find(db, id, ct);
+                if (id == actor) throw new DomainException("user.self", "You cannot deactivate yourself.");
+                if (!u.IsActive) return u;   // idempotent
+                if (u.Role == Role.Admin) await EnsureAnotherActiveAdmin(db, id, ct);
+                u.Deactivate();
+                audit.Record(tenantId, "app_user", id, "deactivated", actor);
+                await db.SaveChangesAsync(ct);
+                return u;
+            }, ct);
+            return Results.NoContent();
+        });
+
+        g.MapPost("/{id:guid}/reactivate", async (Guid id, AssetLoggerDbContext db, AuditService audit, HttpContext http, CancellationToken ct) =>
+        {
+            var user = await Find(db, id, ct);
+            if (user.IsActive) return Results.NoContent();   // idempotent
+            user.Reactivate();
+            audit.Record(user.TenantId, "app_user", id, "reactivated", http.User.UserId());
+            await db.SaveChangesAsync(ct);
+            return Results.NoContent();
+        });
+    }
+
+    private static UserDto ToDto(AppUser u) => new(u.Id, u.FullName, u.Email, u.Phone, u.Role.ToString(), u.IsActive, u.HasPassword, u.HasPin);
+
+    private static async Task<AppUser> Find(AssetLoggerDbContext db, Guid id, CancellationToken ct)
+        => await db.Users.FirstOrDefaultAsync(u => u.Id == id, ct) ?? throw new DomainException("user.not_found", "User not found.");   // the tenant filter hides other tenants' users
+
+    private static DomainException DuplicateEmail() => new("user.duplicate_email", "A user with this email already exists.");
+    private static bool IsDuplicateEmail(DbUpdateException e) => e.InnerException is PostgresException { SqlState: PostgresErrorCodes.UniqueViolation, ConstraintName: EmailConstraint };
+
+    /// <summary>The role is the enum name in any case. Numbers and comma lists are refused: Enum.TryParse would accept "3" and "Admin,Technician".</summary>
+    private static Role ParseRole(string? value)
+        => value?.Trim() is { Length: > 0 } v && v.All(char.IsLetter) && Enum.TryParse<Role>(v, ignoreCase: true, out var r) && Enum.IsDefined(r)
+            ? r : throw new DomainException("validation.required", "Choose a valid role.");
+
+    private static async Task EnsureAnotherActiveAdmin(AssetLoggerDbContext db, Guid except, CancellationToken ct)
+    {
+        if (!await db.Users.AnyAsync(u => u.Role == Role.Admin && u.IsActive && u.Id != except, ct))
+            throw new DomainException("user.last_admin", "The organisation must keep at least one active Admin.");
+    }
+
+    /// <summary>
+    /// "Count the other active Admins, then demote one" is a check-then-act: two Admins demoting each other at once would each see that
+    /// another Admin remains. A transaction-scoped advisory lock per tenant serialises those writes; it is released with the transaction.
+    /// As in CaptureService, the execution strategy owns the transaction, so each attempt starts from a clean change tracker.
+    /// </summary>
+    private static async Task<T> WithAdminLock<T>(AssetLoggerDbContext db, Guid tenantId, Func<Task<T>> body, CancellationToken ct)
+    {
+        T result = default!;
+        await db.Database.CreateExecutionStrategy().ExecuteAsync(async () =>
+        {
+            db.ChangeTracker.Clear();
+            await using var tx = await db.Database.BeginTransactionAsync(ct);
+            await db.Database.ExecuteSqlRawAsync("SELECT pg_advisory_xact_lock(hashtextextended({0}, 0))", new object[] { "app_user_admins:" + tenantId }, ct);
+            result = await body();
+            await tx.CommitAsync(ct);
+        });
+        return result;
+    }
+}
+
+// =====================================================================
 // CAPTURES — idempotent submission + attachment confirmation
 // =====================================================================
 public static class CaptureEndpoints

@@ -259,3 +259,113 @@ public class AssetTests
         Assert.ThrowsAny<Exception>(() => Site.Create(Fx.Tenant, "Nowhere", "Mars/Olympus"));
     }
 }
+
+public class CredentialPolicyTests
+{
+    static string Code(Action a) => Assert.Throws<DomainException>(a).Code;
+
+    [Theory] [InlineData("2468")] [InlineData("1357")] [InlineData("2580")] [InlineData("135790")] [InlineData("1233")] [InlineData("77778")]
+    public void Strong_pins_are_accepted(string pin) => CredentialPolicy.ValidatePin(pin);
+
+    [Theory] [InlineData("")] [InlineData("123")] [InlineData("1234567")] [InlineData("24a8")] [InlineData("24 8")] [InlineData("-246")] [InlineData("٢٤٦٨")]
+    public void Pins_must_be_four_to_six_ascii_digits(string pin) => Assert.Equal("user.pin_format", Code(() => CredentialPolicy.ValidatePin(pin)));
+
+    [Fact] public void A_missing_pin_is_a_format_error() => Assert.Equal("user.pin_format", Code(() => CredentialPolicy.ValidatePin(null)));
+
+    [Theory] [InlineData("1111")] [InlineData("000000")] [InlineData("99999")] [InlineData("1234")] [InlineData("4321")] [InlineData("9876")] [InlineData("123456")] [InlineData("654321")] [InlineData("0123")] [InlineData("3210")]
+    public void Repeated_digits_and_straight_runs_are_weak(string pin) => Assert.Equal("user.pin_weak", Code(() => CredentialPolicy.ValidatePin(pin)));
+
+    [Theory] [InlineData("Admin123!")] [InlineData("12345678")] [InlineData("a b c d e")]
+    public void Passwords_of_eight_or_more_characters_are_accepted(string pw) => CredentialPolicy.ValidatePassword(pw);
+
+    [Theory] [InlineData(null)] [InlineData("")] [InlineData("short1!")] [InlineData("        ")]
+    public void Short_or_blank_passwords_are_weak(string? pw) => Assert.Equal("user.password_weak", Code(() => CredentialPolicy.ValidatePassword(pw)));
+
+    [Fact] public void Absurdly_long_passwords_are_refused() => Assert.Equal("user.password_weak", Code(() => CredentialPolicy.ValidatePassword(new string('x', 129))));
+}
+
+public class AppUserTests
+{
+    static AppUser User(Role role, bool pin = false, bool password = false)
+    {
+        var u = AppUser.Create(Fx.Tenant, "Ruwan Perera", "Ruwan@Serendib.example", role);
+        if (pin) u.SetPinHash("pin-hash"); if (password) u.SetPasswordHash("password-hash");
+        return u;
+    }
+    static string Code(Action a) => Assert.Throws<DomainException>(a).Code;
+
+    [Fact] public void Admin_ops_manager_and_auditor_need_a_password_the_rest_a_pin()
+    {
+        foreach (var r in new[] { Role.Admin, Role.OpsManager, Role.Auditor }) { Assert.True(AppUser.RequiresPassword(r)); Assert.False(AppUser.RequiresPin(r)); }
+        foreach (var r in new[] { Role.Supervisor, Role.Technician, Role.Contractor }) { Assert.True(AppUser.RequiresPin(r)); Assert.False(AppUser.RequiresPassword(r)); }
+    }
+    [Fact] public void Every_role_is_in_exactly_one_group() => Assert.All(Enum.GetValues<Role>(), r => Assert.NotEqual(AppUser.RequiresPassword(r), AppUser.RequiresPin(r)));
+
+    [Fact] public void Create_trims_and_lowercases_the_email_and_keeps_the_phone()
+    {
+        var u = AppUser.Create(Fx.Tenant, "  Ruwan  ", "  Ruwan@Serendib.EXAMPLE ", Role.Technician, " 0771234567 ");
+        Assert.Equal("Ruwan", u.FullName); Assert.Equal("ruwan@serendib.example", u.Email); Assert.Equal("0771234567", u.Phone); Assert.True(u.IsActive);
+    }
+    [Theory] [InlineData("")] [InlineData("  ")] [InlineData("no-at-sign")] [InlineData("@serendib.example")] [InlineData("ruwan@")] [InlineData("a@b@c")] [InlineData("ru wan@serendib.example")]
+    public void Create_refuses_an_invalid_email(string email) => Assert.Equal("validation.required", Code(() => AppUser.Create(Fx.Tenant, "Ruwan", email, Role.Technician)));
+    [Fact] public void Create_refuses_a_blank_or_oversized_name_and_phone()
+    {
+        Assert.Equal("validation.required", Code(() => AppUser.Create(Fx.Tenant, " ", "a@b.c", Role.Technician)));
+        Assert.Equal("validation.required", Code(() => AppUser.Create(Fx.Tenant, new string('n', 201), "a@b.c", Role.Technician)));
+        Assert.Equal("validation.required", Code(() => AppUser.Create(Fx.Tenant, "Ruwan", "a@b.c", Role.Technician, new string('9', 31))));
+    }
+
+    [Fact] public void Rename_changes_name_and_phone_but_never_the_email()
+    {
+        var u = User(Role.Technician, pin: true);
+        u.Rename("  Ruwan P. Perera ", "  "); Assert.Equal("Ruwan P. Perera", u.FullName); Assert.Null(u.Phone);
+        u.Rename("Ruwan", "0771234567"); Assert.Equal("0771234567", u.Phone); Assert.Equal("ruwan@serendib.example", u.Email);
+    }
+    [Fact] public void Rename_enforces_the_limits_and_leaves_the_user_unchanged_when_it_throws()
+    {
+        var u = User(Role.Technician, pin: true);
+        Assert.Equal("validation.required", Code(() => u.Rename("", null)));
+        Assert.Equal("validation.required", Code(() => u.Rename(new string('n', 201), null)));
+        Assert.Equal("validation.required", Code(() => u.Rename("Ruwan", new string('9', 31))));
+        u.Rename(new string('n', 200), new string('9', 30));
+        Assert.Equal(200, u.FullName.Length); Assert.Equal(30, u.Phone!.Length);
+    }
+
+    [Fact] public void ChangeRole_to_a_role_without_its_primary_credential_throws_and_keeps_the_role()
+    {
+        var tech = User(Role.Technician, pin: true);
+        Assert.Equal("user.credential_required", Code(() => tech.ChangeRole(Role.OpsManager)));
+        Assert.Equal(Role.Technician, tech.Role);
+        var manager = User(Role.OpsManager, password: true);
+        Assert.Equal("user.credential_required", Code(() => manager.ChangeRole(Role.Technician)));
+    }
+    [Fact] public void ChangeRole_succeeds_when_the_credential_is_held_including_both()
+    {
+        var u = User(Role.OpsManager, pin: true, password: true);
+        u.ChangeRole(Role.Supervisor); Assert.Equal(Role.Supervisor, u.Role);
+        u.ChangeRole(Role.Admin); Assert.Equal(Role.Admin, u.Role);
+    }
+    [Fact] public void EnsureCanSignIn_needs_the_credential_of_the_current_role_not_any_credential()
+    {
+        Assert.Equal("user.credential_required", Code(() => User(Role.Technician).EnsureCanSignIn()));
+        Assert.Equal("user.credential_required", Code(() => User(Role.Admin, pin: true).EnsureCanSignIn()));
+        Assert.Equal("user.credential_required", Code(() => User(Role.Technician, password: true).EnsureCanSignIn()));
+        User(Role.Technician, pin: true).EnsureCanSignIn(); User(Role.Admin, password: true).EnsureCanSignIn();
+    }
+
+    [Fact] public void Deactivate_keeps_identity_and_credentials_and_Reactivate_restores_sign_in()
+    {
+        var u = User(Role.Technician, pin: true); var id = u.Id;
+        u.Deactivate();
+        Assert.False(u.IsActive); Assert.False(u.CanCapture);
+        Assert.Equal(id, u.Id); Assert.Equal("Ruwan Perera", u.FullName); Assert.Equal("ruwan@serendib.example", u.Email); Assert.Equal(Role.Technician, u.Role); Assert.Equal("pin-hash", u.PinHash);
+        u.Reactivate();
+        Assert.True(u.IsActive); Assert.True(u.CanCapture); Assert.Equal(id, u.Id);
+    }
+    [Fact] public void Reactivate_without_the_primary_credential_throws_and_stays_inactive()
+    {
+        var u = User(Role.Technician); u.Deactivate();
+        Assert.Equal("user.credential_required", Code(() => u.Reactivate()));
+        Assert.False(u.IsActive);
+    }
+}
