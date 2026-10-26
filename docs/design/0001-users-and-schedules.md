@@ -145,8 +145,8 @@ Every write calls `audit.Record(tenantId, "app_user", user.Id, action, actor, pa
 7. **Deactivate only, no delete.** No reactivate either: create a new schedule. The unique index only covers active rows.
 8. **Compliance is never stored.** `ScheduleDto.compliance` is computed per request with `ComplianceCalculator` in the site zone.
 
-### Migration — `db/migrations/0002_schedule_one_active_per_template.sql`
-Numbering: this one is `0002`, as in #17's title. Rigel's `0003_close_guarantee_gaps.sql` (#27 / PR #32: frozen-template triggers, `meter_reset` check) takes `0003`. Two files with the same prefix would be recorded once and the second skipped for ever; `db/migrate.sh` and CI refuse that. If anything else takes `0002` before #17 merges, use the next free number at PR time and update this line in the same PR. The two files touch different tables, so their order does not matter beyond the number.
+### Migration — `db/migrations/0003_schedule_one_active_per_template.sql`
+Numbering (final, 2026-10-27): this one is `0003`. `0002` is Rigel's `0002_close_guarantee_gaps.sql` (#27 / PR #32: frozen-template triggers, `meter_reset` check). Two files with the same prefix would be recorded once and the second skipped for ever; `db/migrate.sh`, CI and `reset-dev-db.ps1` (#35) refuse that. If anything else takes `0003` before #17 merges, use the next free number at PR time and update this line in the same PR. The two files touch different tables, so their order does not matter beyond the number.
 ```sql
 -- One active schedule per asset and checklist template: a capture on a template advances every active schedule that uses it.
 CREATE UNIQUE INDEX ux_schedule_asset_template_active ON maintenance_schedule (tenant_id, asset_id, template_id) WHERE is_active;
@@ -244,7 +244,7 @@ export interface BulkScheduleResultDto { created: number; skipped: number; items
 1. **Day 0 (this note):** contract fixed.
 2. **Backend — each in its own PR against its issue:**
    1. Users API.
-   2. Schedules API with migration 0002.
+   2. Schedules API with migration 0003.
    - Each PR ships domain tests and smoke checks with it.
 3. **Frontend — each in its own PR against its issue, built on `mock.ts` in parallel:**
    1. Users screen.
