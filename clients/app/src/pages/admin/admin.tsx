@@ -3,6 +3,7 @@ import { NavLink, Outlet, useNavigate } from "react-router-dom";
 import { api, getSession, setSession, MOCK } from "../../api/client";
 import type { AssetListItemDto, DashboardDto, HistoryEntryDto, ImportResultDto, TagDto } from "../../api/types";
 import { Icon, Pill, fmtDate, fmtRel } from "../../components/ui";
+import { SchedulesSection } from "./schedules";
 
 export function AdminLayout() {
   const nav = useNavigate(); const s = getSession();
@@ -11,7 +12,7 @@ export function AdminLayout() {
     <div className="admin">
       <aside className="side">
         <div className="brand"><div className="glyph" /> AssetLogger</div>
-        <NavLink to="/admin" end>Dashboard</NavLink><NavLink to="/admin/assets">Assets</NavLink><NavLink to="/admin/tags">Tags & labels</NavLink><NavLink to="/admin/templates">Checklists</NavLink>
+        <NavLink to="/admin" end>Dashboard</NavLink><NavLink to="/admin/assets">Assets</NavLink><NavLink to="/admin/schedules">Schedules</NavLink><NavLink to="/admin/tags">Tags & labels</NavLink><NavLink to="/admin/templates">Checklists</NavLink>
         <div style={{ flex: 1 }} />
         <div className="small" style={{ padding: "8px 12px", color: "#9aa0a8" }}>{s?.fullName}<br />{s?.role}{MOCK && " · demo"}</div>
         <a href="#" onClick={(e) => { e.preventDefault(); setSession(null); nav("/login"); }}>Sign out</a>
@@ -37,6 +38,7 @@ export function DashboardPage() {
     catch (e) { setExportErr((e as Error).message); } finally { setExporting(false); }
   };
   const [d, setD] = useState<DashboardDto | null>(null); const [sel, setSel] = useState<AssetListItemDto | null>(null); const [filter, setFilter] = useState<string>("all");
+  const reload = () => api.dashboard().then((x) => { setD(x); setSel((c) => x.assets.find((a) => a.id === c?.id) ?? c); });
   useEffect(() => { api.dashboard().then(setD); }, []);
   if (!d) return <p className="muted">Loading…</p>;
   const rows = d.assets.filter((a) => filter === "all" || a.compliance === filter);
@@ -62,7 +64,7 @@ export function DashboardPage() {
             <div className="due">last {fmtRel(a.lastServiceAt)} · {a.nextDueAt ? `due ${fmtRel(a.nextDueAt)}` : "no schedule"}{a.underWarranty && " · warranty"}</div>
           </button>))}</div>
       </div>
-      {sel && <HistoryDrawer asset={sel} onClose={() => setSel(null)} />}
+      {sel && <HistoryDrawer asset={sel} onClose={() => setSel(null)} onChanged={reload} />}
     </>
   );
 }
@@ -71,7 +73,7 @@ export function DashboardPage() {
 export function AssetsPage() {
   const [rows, setRows] = useState<AssetListItemDto[]>([]); const [q, setQ] = useState(""); const [sel, setSel] = useState<AssetListItemDto | null>(null);
   const [csv, setCsv] = useState(""); const [imp, setImp] = useState<ImportResultDto | null>(null); const [showImport, setShowImport] = useState(false);
-  const load = () => api.assets(q).then(setRows);
+  const load = () => api.assets(q).then((r) => { setRows(r); setSel((c) => r.find((a) => a.id === c?.id) ?? c); });
   useEffect(() => { const t = setTimeout(load, 200); return () => clearTimeout(t); /* eslint-disable-next-line */ }, [q]);
   return (
     <>
@@ -85,19 +87,20 @@ export function AssetsPage() {
         </div>
       )}
       <div className="row"><Icon n="search" /><input className="input" placeholder="Search name or serial" value={q} onChange={(e) => setQ(e.target.value)} /></div>
-      <table className="tbl"><thead><tr><th>Asset</th><th>Site</th><th>Category</th><th>Tag</th><th>Status</th><th>Last service</th><th>Record</th></tr></thead>
-        <tbody>{rows.map((a) => <tr key={a.id} onClick={() => setSel(a)} style={{ cursor: "pointer" }}><td><b>{a.name}</b><div className="small muted">{a.location}</div></td><td>{a.siteName}</td><td>{a.categoryName}</td><td className="mono small">{a.tagShortCode ?? <span className="muted">none</span>}</td><td><Pill status={a.compliance} /></td><td>{fmtRel(a.lastServiceAt)}</td><td><div className="completeness"><div className="cbar" style={{ width: 70 }}><i style={{ width: `${a.completeness}%` }} /></div>{a.completeness}%</div></td></tr>)}</tbody></table>
-      {sel && <HistoryDrawer asset={sel} onClose={() => setSel(null)} />}
+      <table className="tbl stack"><thead><tr><th>Asset</th><th>Site</th><th>Category</th><th>Tag</th><th>Status</th><th>Last service</th><th>Record</th></tr></thead>
+        <tbody>{rows.map((a) => <tr key={a.id} tabIndex={0} onClick={() => setSel(a)} onKeyDown={(e) => { if (e.key === "Enter" && e.target === e.currentTarget) setSel(a); }} style={{ cursor: "pointer" }}><td><b>{a.name}</b><div className="small muted">{a.location}</div></td><td data-label="Site">{a.siteName}</td><td data-label="Category">{a.categoryName}</td><td data-label="Tag" className="mono small">{a.tagShortCode ?? <span className="muted">none</span>}</td><td data-label="Status"><Pill status={a.compliance} /></td><td data-label="Last service">{fmtRel(a.lastServiceAt)}</td><td data-label="Record"><div className="completeness"><div className="cbar" style={{ width: 70 }}><i style={{ width: `${a.completeness}%` }} /></div>{a.completeness}%</div></td></tr>)}</tbody></table>
+      {sel && <HistoryDrawer asset={sel} onClose={() => setSel(null)} onChanged={load} />}
     </>
   );
 }
 
-export function HistoryDrawer({ asset, onClose }: { asset: AssetListItemDto; onClose: () => void }) {
+export function HistoryDrawer({ asset, onClose, onChanged }: { asset: AssetListItemDto; onClose: () => void; onChanged?: () => void }) {
   const [h, setH] = useState<HistoryEntryDto[] | null>(null);
   useEffect(() => { api.history(asset.id).then(setH); }, [asset.id]);
   return (
     <div className="drawer">
-      <div className="row"><div className="grow"><h2 style={{ fontSize: 18 }}>{asset.name}</h2><div className="small muted">{asset.siteName} · {asset.categoryName} · SN {asset.serialNumber ?? "—"}</div></div><Pill status={asset.compliance} /><button className="btn ghost sm" onClick={onClose}><Icon n="x" /></button></div>
+      <div className="row"><div className="grow"><h2 style={{ fontSize: 18 }}>{asset.name}</h2><div className="small muted">{asset.siteName} · {asset.categoryName} · SN {asset.serialNumber ?? "—"}</div></div><Pill status={asset.compliance} /><button className="btn ghost sm" aria-label="Close" onClick={onClose}><Icon n="x" /></button></div>
+      <SchedulesSection asset={asset} onChanged={onChanged} />
       <div className="card"><h5>Audit history</h5>
         {!h && <p className="muted small">Loading…</p>}{h?.length === 0 && <p className="muted small">No service logs yet.</p>}
         {h?.map((e) => (

@@ -1,6 +1,7 @@
 import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
 import { ScanPage, CapturePage, SyncedPage, QueuePage, LoginPage } from "./pages/field";
 import { RegisterPage } from "./pages/register";
+import { SchedulesPage } from "./pages/admin/schedules";
 import { AdminLayout, DashboardPage, AssetsPage, TagsPage, TemplatesPage } from "./pages/admin/admin";
 
 export default function App() {
@@ -18,6 +19,7 @@ export default function App() {
         <Route path="/admin" element={<AdminLayout />}>
           <Route index element={<DashboardPage />} />
           <Route path="assets" element={<AssetsPage />} />
+          <Route path="schedules" element={<SchedulesPage />} />
           <Route path="tags" element={<TagsPage />} />
           <Route path="templates" element={<TemplatesPage />} />
         </Route>

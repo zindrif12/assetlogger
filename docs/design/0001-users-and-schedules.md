@@ -161,6 +161,7 @@ CREATE UNIQUE INDEX ux_schedule_asset_template_active ON maintenance_schedule (t
 | Method & path | Body | Returns | Errors |
 |---|---|---|---|
 | `GET /api/v1/schedules?assetId=&categoryId=&siteId=&includeInactive=false` | — | `200 ScheduleDto[]` | — |
+| `GET /api/v1/schedules/options?assetId=` or `?categoryId=` | — | `200 ScheduleOptionsDto` | `asset.not_found`, `category.not_found`, `validation.required` (neither or both given) |
 | `POST /api/v1/schedules` | `ScheduleRequestDto` | `201 ScheduleDto` | `asset.not_found`, `template.not_found`, `schedule.*` above, `validation.required` |
 | `PUT /api/v1/schedules/{id}` | `ScheduleRequestDto` (`assetId` must match) | `200 ScheduleDto` | `schedule.not_found`, `schedule.asset_immutable`, `schedule.*` |
 | `POST /api/v1/schedules/{id}/deactivate` | — | `204` (idempotent) | `schedule.not_found` |
@@ -177,6 +178,9 @@ public sealed record BulkScheduleRequestDto(Guid CategoryId, Guid? SiteId, Guid 
     decimal? MeterInterval, int LeadTimeDays, DateOnly? LastCompletedOn, bool DryRun);
 public sealed record BulkScheduleItemDto(Guid AssetId, string AssetName, string Outcome, string? Message);   // Outcome: "created" | "exists" | "meter_required"
 public sealed record BulkScheduleResultDto(int Created, int Skipped, IReadOnlyList<BulkScheduleItemDto> Items, bool DryRun);
+public sealed record ScheduleTemplateOptionDto(Guid Id, string Name, int PublishedVersion);
+public sealed record ScheduleOptionsDto(Guid CategoryId, string CategoryName, string MeterType, Guid? AssetId, string? SiteTimeZoneId,
+    decimal? LatestMeter, IReadOnlyList<ScheduleTemplateOptionDto> Templates);
 ```
 ```ts
 // clients/app/src/api/types.ts
@@ -186,9 +190,17 @@ export interface ScheduleRequestDto { assetId: string; templateId: string; name:
 export interface BulkScheduleRequestDto { categoryId: string; siteId: string | null; templateId: string; name: string; trigger: Trigger; intervalDays: number | null; meterInterval: number | null; leadTimeDays: number; lastCompletedOn: string | null; dryRun: boolean }
 export interface BulkScheduleItemDto { assetId: string; assetName: string; outcome: "created" | "exists" | "meter_required"; message: string | null }
 export interface BulkScheduleResultDto { created: number; skipped: number; items: BulkScheduleItemDto[]; dryRun: boolean }
+export interface ScheduleTemplateOptionDto { id: string; name: string; publishedVersion: number }
+export interface ScheduleOptionsDto { categoryId: string; categoryName: string; meterType: string; assetId: string | null; siteTimeZoneId: string | null; latestMeter: number | null; templates: ScheduleTemplateOptionDto[] }
 ```
 - `lastCompletedOn` is `YYYY-MM-DD`.
 - The `trigger` and `meterType` strings are the enum names, as `CategoryDto.MeterType` already is.
+
+**Form options** (`GET /api/v1/schedules/options`, `read` policy). Added by the #18 screens PR, because the form needs facts that no existing endpoint returns in one call:
+- Give exactly one of `assetId` or `categoryId`. With `assetId` the category is the asset's, and `assetId`, `siteTimeZoneId` (the IANA zone of the asset's site) and `latestMeter` are filled. With `categoryId` those three are `null`.
+- `meterType` is the category's enum name (`None`, `Hours`, …). The form uses it to show or hide the meter fields and to label the unit; the client never sends it.
+- `templates` is the rule 1 list, in name order: active, `Inspection`, the category's own, and with a published version. `publishedVersion` is the latest published version number. The form offers nothing else, so rule 1 errors are a safety net, not the normal path.
+- `siteTimeZoneId` lets the form default "Counting starts from" to today at the site and reject a future date before the server does (`schedule.baseline_future`).
 
 **Bulk apply** ("one rule applied to every machine in a category"):
 - It considers every non-retired asset in the category, optionally limited to one site. The cap is 1,000; above that, return `validation.required` with "narrow by site".
