@@ -29,6 +29,11 @@ $ErrorActionPreference = "Stop"
 # from the environment. The name is interpolated into DROP/CREATE DATABASE.
 if ($Database -notmatch "^[a-z_][a-z0-9_]*$") { throw "Invalid database name '$Database'." }
 $root = Split-Path -Parent $PSScriptRoot
+$migrations = Get-ChildItem (Join-Path $root "db\migrations\*.sql") | Sort-Object Name
+# Two files with one version would be recorded once and the second skipped for ever: refuse that before
+# touching the database, as db/migrate.sh does.
+$dups = $migrations | Group-Object { $_.BaseName.Split("_")[0] } | Where-Object Count -gt 1
+if ($dups) { throw "More than one migration with version $(($dups | ForEach-Object Name) -join ', ') in db\migrations; renumber the newer file." }
 
 if (-not $Psql) {
     $cmd = Get-Command psql -ErrorAction SilentlyContinue
@@ -57,7 +62,7 @@ Invoke-Psql "postgres" @("-c", "CREATE DATABASE $Database ENCODING 'UTF8' TEMPLA
 # schema_migration is applied together with the INSERT of its version in ONE transaction (--single-transaction), so a
 # failed migration rolls back and leaves no record. Files must not contain their own BEGIN/COMMIT.
 Invoke-Psql $Database @("-c", "CREATE TABLE IF NOT EXISTS schema_migration(version varchar(20) PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now());")
-foreach ($m in Get-ChildItem (Join-Path $root "db\migrations\*.sql") | Sort-Object Name) {
+foreach ($m in $migrations) {
     $version = $m.BaseName.Split("_")[0]   # prefix before the first "_", as the compose job's `cut -d_ -f1`
     $applied = & $Psql -h $DbHost -p $Port -U $User -d $Database -tAc "SELECT 1 FROM schema_migration WHERE version = '$version';"
     if ($LASTEXITCODE -ne 0) { throw "psql failed reading schema_migration" }
