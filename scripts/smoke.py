@@ -193,5 +193,27 @@ if check("issue a pool tag -> 200", c == 200 and len(b.get("tags", [])) == 1, f"
     c, j, _ = call("GET", f"/api/v1/scan/{t['token']}")
     check("revoked token -> 410 outcome revoked with a message", c == 410 and isinstance(j, dict) and j.get("outcome") == "revoked" and bool(j.get("message")), f"{c} {j}")
 
+print("\n[templates] (#28)")
+# A fresh template with no category, so the scan context's per-category template lookup never picks it up.
+c, t, _ = call("POST", "/api/v1/templates", {"name": f"Smoke template {uuid.uuid4().hex[:6]}", "categoryId": None, "purpose": "inspection"}, adm)
+if check("create a template -> 201 with a draft v1", c == 201 and bool(t.get("versionId")), f"{c} {t}"):
+    v1 = t["versionId"]
+    item = lambda prompt, typ, **kw: {"prompt": prompt, "type": typ, "mandatory": True, "min": None, "max": None, "choices": None, "mapsTo": None, **kw}
+    c, a, _ = call("POST", f"/api/v1/templates/versions/{v1}/items", item("Guard in place?", "bool"), adm)
+    check("add an item to the draft -> 201, sequence 1", c == 201 and a.get("sequence") == 1, f"{c} {a}")
+    c, a, _ = call("POST", f"/api/v1/templates/versions/{v1}/items", item("Bearing temperature (C)", "numeric", min=10, max=90), adm)
+    check("add a second item -> 201, sequence 2", c == 201 and a.get("sequence") == 2, f"{c} {a}")
+    c, _, _ = call("POST", f"/api/v1/templates/versions/{v1}/publish", token=adm); check("publish v1 -> 204", c == 204, c)
+    c, j, _ = call("POST", f"/api/v1/templates/versions/{v1}/items", item("Too late", "text"), adm)
+    check("add an item to the published v1 -> 422 template.published", c == 422 and isinstance(j, dict) and j.get("code") == "template.published", f"{c} {j}")
+    c, n, _ = call("POST", f"/api/v1/templates/versions/{v1}/next", token=adm)
+    if check("next draft -> 201 v2", c == 201 and n.get("version") == 2, f"{c} {n}"):
+        c, a, _ = call("POST", f"/api/v1/templates/versions/{n['versionId']}/items", item("Belt tension OK?", "bool"), adm)
+        check("add an item to v2 -> 201, sequence 3 after the two copied items", c == 201 and a.get("sequence") == 3, f"{c} {a}")
+        c, ts, _ = call("GET", "/api/v1/templates", token=adm)
+        mine = next((x for x in ts if x.get("id") == t["templateId"]), {}) if c == 200 else {}
+        counts = [len(v["dto"]["items"]) for v in mine.get("versions", [])]
+        check("list: v1 still has 2 items, v2 has 3", counts == [2, 3], f"{c} {counts}")
+
 print(f"\n{'OK' if not failures else 'FAILED'}: {len(failures)} failure(s)" + "".join(f"\n  - {f}" for f in failures))
 sys.exit(1 if failures else 0)

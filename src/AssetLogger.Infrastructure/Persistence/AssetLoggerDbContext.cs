@@ -7,6 +7,7 @@ using AssetLogger.Domain.Templates;
 using AssetLogger.Domain.Tenancy;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.ChangeTracking;
+using Microsoft.EntityFrameworkCore.Metadata;
 
 namespace AssetLogger.Infrastructure.Persistence;
 
@@ -99,6 +100,12 @@ public sealed class AssetLoggerDbContext : DbContext
         b.Entity<Attachment>(e => { e.ToTable("attachment"); e.Property(x => x.Sha256).HasColumnType("char(64)"); });
         b.Entity<ScanEvent>(e => { e.ToTable("scan_event"); e.Property(x => x.Outcome).HasConversion<short>(); });
         b.Entity<AuditEvent>(e => { e.ToTable("audit_event"); e.Property(x => x.Payload).HasColumnType("jsonb"); });
+
+        // Keys are UUIDv7s the domain assigns when it creates an entity; neither EF nor the database generates them. Left as
+        // EF's default (a "generated" Guid key), a new child added to a tracked aggregate, e.g. an item added to a loaded
+        // template version, is taken for an existing row because its key is already set, and saved as an UPDATE of 0 rows (#28).
+        foreach (var key in b.Model.GetEntityTypes().Select(t => t.FindPrimaryKey()).OfType<IMutableKey>())
+            foreach (var p in key.Properties.Where(p => p.ClrType == typeof(Guid))) p.ValueGenerated = ValueGenerated.Never;
 
         // Global tenant filter on every TenantEntity. Evaluated per query against the ambient tenant.
         foreach (var et in b.Model.GetEntityTypes().Where(t => typeof(TenantEntity).IsAssignableFrom(t.ClrType)))
