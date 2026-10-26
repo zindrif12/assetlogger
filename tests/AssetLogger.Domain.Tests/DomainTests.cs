@@ -233,6 +233,179 @@ public class ScheduleTests
     }
 }
 
+public class ScheduleRuleTests
+{
+    static readonly TimeZoneInfo Colombo = TimeZoneInfo.FindSystemTimeZoneById("Asia/Colombo");
+    static readonly TimeZoneInfo Havana = TimeZoneInfo.FindSystemTimeZoneById("America/Havana");   // clocks change at midnight
+    static readonly DateTimeOffset Now = new(2026, 9, 26, 10, 0, 0, TimeSpan.Zero);                // 15:30 on the 26th in Colombo
+
+    static string Code(Action a) => Assert.Throws<DomainException>(a).Code;
+    static MaintenanceSchedule Time(int days = 90) => MaintenanceSchedule.Create(Fx.Tenant, Guid.NewGuid(), Guid.NewGuid(), "Quarterly", TriggerType.Time, intervalDays: days);
+    static MaintenanceSchedule Meter(decimal every = 500) => MaintenanceSchedule.Create(Fx.Tenant, Guid.NewGuid(), Guid.NewGuid(), "500-h", TriggerType.Meter, meterType: MeterType.Hours, meterInterval: every);
+
+    // ---- what makes a schedule valid ----
+    [Theory]
+    [InlineData("Time", TriggerType.Time)] [InlineData("meter", TriggerType.Meter)] [InlineData(" WhicheverFirst ", TriggerType.WhicheverFirst)] [InlineData("WHICHEVERFIRST", TriggerType.WhicheverFirst)]
+    public void Trigger_is_read_by_name(string text, TriggerType expected) => Assert.Equal(expected, MaintenanceSchedule.ParseTrigger(text));
+
+    [Theory] [InlineData(null)] [InlineData("")] [InlineData("1")] [InlineData("Daily")]
+    public void Trigger_must_be_a_name(string? text) => Assert.Equal("schedule.trigger", Code(() => MaintenanceSchedule.ParseTrigger(text)));
+
+    [Fact] public void Name_is_required_trimmed_and_bounded()
+    {
+        Assert.Equal("validation.required", Code(() => MaintenanceSchedule.Create(Fx.Tenant, Guid.NewGuid(), Guid.NewGuid(), "  ", TriggerType.Time, intervalDays: 30)));
+        Assert.Equal("Quarterly", MaintenanceSchedule.Create(Fx.Tenant, Guid.NewGuid(), Guid.NewGuid(), "  Quarterly ", TriggerType.Time, intervalDays: 30).Name);
+        Assert.Equal("validation.too_long", Code(() => MaintenanceSchedule.Create(Fx.Tenant, Guid.NewGuid(), Guid.NewGuid(), new string('x', 161), TriggerType.Time, intervalDays: 30)));
+        Assert.Equal(160, MaintenanceSchedule.Create(Fx.Tenant, Guid.NewGuid(), Guid.NewGuid(), new string('x', 160), TriggerType.Time, intervalDays: 30).Name.Length);
+    }
+
+    [Theory] [InlineData(null)] [InlineData(0)] [InlineData(-5)] [InlineData(3651)]
+    public void Time_trigger_needs_an_interval_in_range(int? days)
+        => Assert.Equal("schedule.interval_days", Code(() => MaintenanceSchedule.Create(Fx.Tenant, Guid.NewGuid(), Guid.NewGuid(), "x", TriggerType.Time, intervalDays: days)));
+
+    [Fact] public void Interval_bounds_are_inclusive()
+    {
+        Assert.Equal(1, Time(1).IntervalDays); Assert.Equal(3650, Time(3650).IntervalDays);
+    }
+
+    [Theory] [InlineData(null)] [InlineData(0)] [InlineData(-1)] [InlineData(10_000_001)]
+    public void Meter_trigger_needs_a_meter_interval_in_range(int? interval)
+        => Assert.Equal("schedule.meter_interval", Code(() => MaintenanceSchedule.Create(Fx.Tenant, Guid.NewGuid(), Guid.NewGuid(), "x", TriggerType.Meter, meterType: MeterType.Hours, meterInterval: (decimal?)interval)));
+
+    [Fact] public void Meter_trigger_needs_a_category_with_a_meter()
+    {
+        Assert.Equal("schedule.meter_type", Code(() => MaintenanceSchedule.Create(Fx.Tenant, Guid.NewGuid(), Guid.NewGuid(), "x", TriggerType.Meter, meterType: MeterType.None, meterInterval: 500)));
+        Assert.Equal("schedule.meter_type", Code(() => MaintenanceSchedule.Create(Fx.Tenant, Guid.NewGuid(), Guid.NewGuid(), "x", TriggerType.WhicheverFirst, intervalDays: 30, meterType: MeterType.None, meterInterval: 500)));
+    }
+
+    [Fact] public void Whichever_first_needs_both_halves()
+    {
+        Assert.Equal("schedule.interval_days", Code(() => MaintenanceSchedule.Create(Fx.Tenant, Guid.NewGuid(), Guid.NewGuid(), "x", TriggerType.WhicheverFirst, meterType: MeterType.Hours, meterInterval: 500)));
+        Assert.Equal("schedule.meter_interval", Code(() => MaintenanceSchedule.Create(Fx.Tenant, Guid.NewGuid(), Guid.NewGuid(), "x", TriggerType.WhicheverFirst, intervalDays: 30, meterType: MeterType.Hours)));
+    }
+
+    [Theory] [InlineData(-1)] [InlineData(91)]
+    public void Lead_time_is_zero_to_ninety_days(int days)
+        => Assert.Equal("schedule.lead_time", Code(() => MaintenanceSchedule.Create(Fx.Tenant, Guid.NewGuid(), Guid.NewGuid(), "x", TriggerType.Time, intervalDays: 30, leadTimeDays: days)));
+
+    [Fact] public void Fields_the_trigger_does_not_use_are_dropped()
+    {
+        var t = MaintenanceSchedule.Create(Fx.Tenant, Guid.NewGuid(), Guid.NewGuid(), "x", TriggerType.Time, intervalDays: 30, meterType: MeterType.Hours, meterInterval: 500);
+        Assert.Null(t.MeterInterval); Assert.Equal(MeterType.None, t.MeterType);
+        var m = MaintenanceSchedule.Create(Fx.Tenant, Guid.NewGuid(), Guid.NewGuid(), "x", TriggerType.Meter, intervalDays: 30, meterType: MeterType.Hours, meterInterval: 500);
+        Assert.Null(m.IntervalDays); Assert.Equal(MeterType.Hours, m.MeterType);
+    }
+
+    // ---- baseline ----
+    [Fact] public void Baseline_sets_the_first_due_point_and_a_known_rate_projects_a_date()
+    {
+        var s = Meter(); var from = new DateTimeOffset(2026, 9, 25, 18, 30, 0, TimeSpan.Zero);
+        s.Baseline(from, 13_000, usageRatePerDay: 10m);
+        Assert.Equal(from, s.LastCompletedAt); Assert.Equal(13_000, s.LastCompletedMeter); Assert.Equal(13_500, s.NextDueMeter); Assert.Equal(from.AddDays(50), s.NextDueAt);
+    }
+    [Fact] public void Baseline_without_a_rate_leaves_a_meter_schedule_with_only_a_due_meter()
+    {
+        var s = Meter(); s.Baseline(Now, 13_000);
+        Assert.Null(s.NextDueAt); Assert.Equal(13_500, s.NextDueMeter);
+    }
+    [Theory] [InlineData(-1)] [InlineData(1_000_000_001)]
+    public void Baseline_meter_must_fit_the_column(int meter)
+        => Assert.Equal("schedule.meter_baseline", Code(() => Meter().Baseline(Now, meter)));
+    [Fact] public void Baseline_meter_is_needed_by_a_meter_schedule()
+        => Assert.Equal("schedule.meter_required", Code(() => Meter().Baseline(Now, null)));
+
+    // ---- editing ----
+    [Fact] public void Reconfigure_recomputes_from_the_baseline_with_the_new_rule()
+    {
+        var s = Time(90); s.Baseline(Now, 100);
+        s.Reconfigure(Guid.NewGuid(), " Monthly ", TriggerType.WhicheverFirst, 30, MeterType.Hours, 250, 14, Now, 100, 5m);
+        Assert.Equal("Monthly", s.Name); Assert.Equal(TriggerType.WhicheverFirst, s.Trigger); Assert.Equal(14, s.LeadTimeDays);
+        Assert.Equal(350, s.NextDueMeter); Assert.Equal(Now.AddDays(30), s.NextDueAt);   // 50 days by usage, 30 by the calendar: the earlier wins
+    }
+    [Fact] public void Reconfigure_to_time_drops_the_meter_half()
+    {
+        var s = Meter(); s.Baseline(Now, 100, 5m);
+        s.Reconfigure(s.TemplateId, "x", TriggerType.Time, 60, MeterType.Hours, 500, 7, Now, 100, 5m);
+        Assert.Null(s.MeterInterval); Assert.Null(s.NextDueMeter); Assert.Equal(MeterType.None, s.MeterType); Assert.Equal(Now.AddDays(60), s.NextDueAt);
+    }
+    [Fact] public void A_refused_edit_changes_nothing()
+    {
+        var s = Time(90); s.Baseline(Now, null);
+        var (template, name, due) = (s.TemplateId, s.Name, s.NextDueAt);
+        Assert.Equal("schedule.interval_days", Code(() => s.Reconfigure(Guid.NewGuid(), "changed", TriggerType.Time, 0, MeterType.None, null, 7, Now, null, null)));
+        Assert.Equal("schedule.meter_required", Code(() => s.Reconfigure(Guid.NewGuid(), "changed", TriggerType.Meter, null, MeterType.Hours, 500, 7, Now, null, null)));
+        Assert.Equal("schedule.meter_baseline", Code(() => s.Reconfigure(Guid.NewGuid(), "changed", TriggerType.Time, 30, MeterType.None, null, 7, Now, -4, null)));
+        Assert.Equal((template, name, TriggerType.Time, 90, due), (s.TemplateId, s.Name, s.Trigger, s.IntervalDays, s.NextDueAt));
+    }
+    [Fact] public void A_deactivated_schedule_cannot_be_edited_and_deactivating_twice_is_harmless()
+    {
+        var s = Time(); s.Deactivate(); s.Deactivate();
+        Assert.False(s.IsActive);
+        Assert.Equal("schedule.inactive", Code(() => s.Reconfigure(s.TemplateId, "x", TriggerType.Time, 30, MeterType.None, null, 7, Now, null, null)));
+    }
+
+    // ---- the template must be one a technician is offered ----
+    static (ChecklistTemplate t, Guid category) Offered(TemplatePurpose purpose = TemplatePurpose.Inspection) { var c = Guid.NewGuid(); return (ChecklistTemplate.Create(Fx.Tenant, "Pump check", c, purpose), c); }
+
+    [Fact] public void An_active_published_inspection_template_of_the_category_is_eligible()
+    { var (t, c) = Offered(); ScheduleTemplateRule.EnsureEligible(t, c, hasPublishedVersion: true); }
+    [Fact] public void Another_categorys_template_is_refused()
+    { var (t, _) = Offered(); Assert.Equal("schedule.template_mismatch", Code(() => ScheduleTemplateRule.EnsureEligible(t, Guid.NewGuid(), true))); }
+    [Fact] public void A_template_without_a_category_is_refused()
+    { var t = ChecklistTemplate.Create(Fx.Tenant, "Any", null); Assert.Equal("schedule.template_mismatch", Code(() => ScheduleTemplateRule.EnsureEligible(t, Guid.NewGuid(), true))); }
+    [Fact] public void A_registration_template_is_refused()
+    { var (t, c) = Offered(TemplatePurpose.Registration); Assert.Equal("schedule.template_mismatch", Code(() => ScheduleTemplateRule.EnsureEligible(t, c, true))); }
+    [Fact] public void A_retired_template_is_refused()
+    { var (t, c) = Offered(); t.Retire(); Assert.Equal("schedule.template_mismatch", Code(() => ScheduleTemplateRule.EnsureEligible(t, c, true))); }
+    [Fact] public void A_template_with_no_published_version_is_refused()
+    { var (t, c) = Offered(); Assert.Equal("schedule.template_unpublished", Code(() => ScheduleTemplateRule.EnsureEligible(t, c, false))); }
+
+    // ---- "counting starts from" is a calendar day at the site ----
+    [Fact] public void Counting_starts_today_at_the_site_when_no_date_is_given()
+    {
+        Assert.Equal(new DateOnly(2026, 9, 26), ScheduleBaseline.Today(Now, Colombo));
+        Assert.Equal(new DateTimeOffset(2026, 9, 25, 18, 30, 0, TimeSpan.Zero), ScheduleBaseline.Resolve(null, Now, Colombo));   // midnight Colombo is 18:30 UTC the day before
+    }
+    [Fact] public void The_site_date_can_differ_from_the_utc_date()
+    {
+        var lateUtc = new DateTimeOffset(2026, 9, 26, 22, 0, 0, TimeSpan.Zero);   // already the 27th in Colombo
+        Assert.Equal(new DateOnly(2026, 9, 27), ScheduleBaseline.Today(lateUtc, Colombo));
+        Assert.Equal(new DateTimeOffset(2026, 9, 26, 18, 30, 0, TimeSpan.Zero), ScheduleBaseline.Resolve(null, lateUtc, Colombo));
+    }
+    [Fact] public void A_past_date_is_accepted_and_a_future_date_refused()
+    {
+        Assert.Equal(new DateTimeOffset(2026, 1, 13, 18, 30, 0, TimeSpan.Zero), ScheduleBaseline.Resolve(new DateOnly(2026, 1, 14), Now, Colombo));
+        Assert.Equal(new DateTimeOffset(2026, 9, 25, 18, 30, 0, TimeSpan.Zero), ScheduleBaseline.Resolve(new DateOnly(2026, 9, 26), Now, Colombo));
+        Assert.Equal("schedule.baseline_future", Code(() => ScheduleBaseline.Resolve(new DateOnly(2026, 9, 27), Now, Colombo)));
+    }
+    [Fact] public void A_midnight_skipped_by_a_clock_change_starts_the_day_when_the_clock_resumes()
+    {
+        // Havana, 8 March 2026: 00:00 does not exist, the clock goes from 23:59 straight to 01:00 (UTC-4).
+        Assert.Equal(new DateTimeOffset(2026, 3, 8, 5, 0, 0, TimeSpan.Zero), ScheduleBaseline.StartOfDayUtc(new DateOnly(2026, 3, 8), Havana));
+    }
+    [Fact] public void A_repeated_midnight_starts_the_day_at_the_first_one()
+    {
+        // Havana, 1 November 2026: 01:00 CDT (UTC-4) falls back to 00:00 CST (UTC-5), so 00:00 happens twice. The first is 04:00 UTC.
+        Assert.Equal(new DateTimeOffset(2026, 11, 1, 4, 0, 0, TimeSpan.Zero), ScheduleBaseline.StartOfDayUtc(new DateOnly(2026, 11, 1), Havana));
+    }
+
+    // ---- compliance uses the schedule's own lead time ----
+    [Fact] public void Due_soon_window_is_the_schedules_lead_time()
+    {
+        MaintenanceSchedule At(int lead) { var s = MaintenanceSchedule.Create(Fx.Tenant, Guid.NewGuid(), Guid.NewGuid(), "x", TriggerType.Time, intervalDays: 10, leadTimeDays: lead); s.Advance(Now, null, null); return s; }
+        Assert.Equal(ComplianceStatus.Compliant, ComplianceCalculator.Compute(new(new[] { At(7) }, null, Now, Colombo)).Status);    // due in 10 days, window 7
+        Assert.Equal(ComplianceStatus.DueSoon, ComplianceCalculator.Compute(new(new[] { At(14) }, null, Now, Colombo)).Status);     // due in 10 days, window 14
+        Assert.Equal(ComplianceStatus.Compliant, ComplianceCalculator.Compute(new(new[] { At(0) }, null, Now.AddDays(9), Colombo)).Status);
+        Assert.Equal(ComplianceStatus.DueSoon, ComplianceCalculator.Compute(new(new[] { At(0) }, null, Now.AddDays(10), Colombo)).Status);   // due today
+        Assert.Equal(ComplianceStatus.Overdue, ComplianceCalculator.Compute(new(new[] { At(0) }, null, Now.AddDays(11), Colombo)).Status);
+    }
+    [Fact] public void An_inactive_schedule_does_not_count()
+    {
+        var s = Time(); s.Baseline(Now, null); s.Deactivate();
+        Assert.Equal(ComplianceStatus.Unscheduled, ComplianceCalculator.Compute(new(new[] { s }, null, Now, Colombo)).Status);
+    }
+}
+
 public class AssetTests
 {
     [Fact] public void Warranty_guard_uses_expiry_date()

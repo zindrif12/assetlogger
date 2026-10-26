@@ -1,5 +1,6 @@
 using AssetLogger.Domain.Assets;
 using AssetLogger.Domain.Common;
+using AssetLogger.Domain.Templates;
 
 namespace AssetLogger.Domain.Scheduling;
 
@@ -22,20 +23,79 @@ public sealed class MaintenanceSchedule : TenantEntity
     public decimal? NextDueMeter { get; private set; }
     public bool IsActive { get; private set; } = true;
 
+    public const int MaxIntervalDays = 3650;          // ten years, the same horizon UsageProjector gives up at
+    public const decimal MaxMeterInterval = 10_000_000m;
+    public const decimal MaxMeter = 1_000_000_000m;   // far inside numeric(18,2); stops a typo from overflowing the column
+    public const int MaxNameLength = 160;             // maintenance_schedule.name is varchar(160)
+
     private MaintenanceSchedule() { }
+
+    public static bool UsesTime(TriggerType trigger) => trigger is TriggerType.Time or TriggerType.WhicheverFirst;
+    public static bool UsesMeter(TriggerType trigger) => trigger is TriggerType.Meter or TriggerType.WhicheverFirst;
+
+    /// <summary>Reads a trigger name from the API ("Time", "Meter", "WhicheverFirst"; case-insensitive). Numbers are not names.</summary>
+    public static TriggerType ParseTrigger(string? value)
+    {
+        var name = Enum.GetNames<TriggerType>().FirstOrDefault(n => n.Equals(value?.Trim(), StringComparison.OrdinalIgnoreCase));
+        return name is null ? throw new DomainException("schedule.trigger", "Trigger must be Time, Meter or WhicheverFirst.") : Enum.Parse<TriggerType>(name);
+    }
+
+    /// <summary>The rules every schedule obeys, whether it is being created or edited. Returns the trimmed name.</summary>
+    public static string Validate(string? name, TriggerType trigger, int? intervalDays, MeterType meterType, decimal? meterInterval, int leadTimeDays)
+    {
+        var trimmed = Guard.NotBlank(name, "Schedule name");
+        Guard.True(trimmed.Length <= MaxNameLength, "validation.too_long", $"Schedule name can be at most {MaxNameLength} characters.");
+        if (UsesTime(trigger)) Guard.True(intervalDays is > 0 and <= MaxIntervalDays, "schedule.interval_days", $"A time-based schedule needs an interval of 1–{MaxIntervalDays} days.");
+        if (UsesMeter(trigger))
+        {
+            Guard.True(meterType != MeterType.None, "schedule.meter_type", "A meter-based schedule needs a meter type; this category has no meter.");
+            Guard.True(meterInterval is > 0 and <= MaxMeterInterval, "schedule.meter_interval", $"A meter-based schedule needs a meter interval above 0 and at most {MaxMeterInterval:N0}.");
+        }
+        Guard.True(leadTimeDays is >= 0 and <= 90, "schedule.lead_time", "Lead time must be 0–90 days.");
+        return trimmed;
+    }
 
     public static MaintenanceSchedule Create(Guid tenantId, Guid assetId, Guid templateId, string name, TriggerType trigger,
         int? intervalDays = null, MeterType meterType = MeterType.None, decimal? meterInterval = null, int leadTimeDays = 7)
     {
-        if (trigger is TriggerType.Time or TriggerType.WhicheverFirst) Guard.True(intervalDays is > 0, "schedule.interval_days", "A time-based schedule needs an interval in days.");
-        if (trigger is TriggerType.Meter or TriggerType.WhicheverFirst) { Guard.True(meterInterval is > 0, "schedule.meter_interval", "A meter-based schedule needs a meter interval."); Guard.True(meterType != MeterType.None, "schedule.meter_type", "A meter-based schedule needs a meter type."); }
-        Guard.True(leadTimeDays is >= 0 and <= 90, "schedule.lead_time", "Lead time must be 0–90 days.");
-        return new MaintenanceSchedule { Id = Uuid7.New(), TenantId = tenantId, AssetId = assetId, TemplateId = templateId, Name = Guard.NotBlank(name, "Schedule name"),
-            Trigger = trigger, IntervalDays = intervalDays, MeterType = meterType, MeterInterval = meterInterval, LeadTimeDays = leadTimeDays };
+        var trimmed = Validate(name, trigger, intervalDays, meterType, meterInterval, leadTimeDays);
+        var s = new MaintenanceSchedule { Id = Uuid7.New(), TenantId = tenantId, AssetId = assetId };
+        s.Apply(templateId, trimmed, trigger, intervalDays, meterType, meterInterval, leadTimeDays);
+        return s;
     }
 
-    /// <summary>Establish the first due point from a known baseline (install/last service date and meter).</summary>
-    public void Baseline(DateTimeOffset completedAt, decimal? meterAtCompletion) => Advance(completedAt, meterAtCompletion, null);
+    // Fields the trigger does not use are dropped, so a Time schedule never carries a stale meter interval after an edit.
+    private void Apply(Guid templateId, string name, TriggerType trigger, int? intervalDays, MeterType meterType, decimal? meterInterval, int leadTimeDays)
+    {
+        TemplateId = templateId; Name = name; Trigger = trigger; LeadTimeDays = leadTimeDays;
+        IntervalDays = UsesTime(trigger) ? intervalDays : null;
+        MeterInterval = UsesMeter(trigger) ? meterInterval : null;
+        MeterType = UsesMeter(trigger) ? meterType : MeterType.None;
+    }
+
+    /// <summary>Establish the first due point from a known baseline (install/last service date and meter). The rate, when known, gives a meter schedule a projected date from day one.</summary>
+    public void Baseline(DateTimeOffset completedAt, decimal? meterAtCompletion, decimal? usageRatePerDay = null)
+    {
+        if (meterAtCompletion is { } m) EnsureMeterInRange(m);
+        Advance(completedAt, meterAtCompletion, usageRatePerDay);
+    }
+
+    /// <summary>
+    /// Edit the schedule's configuration (not its asset: a schedule belongs to one machine) and recompute the next due point from the
+    /// given baseline with the current usage rate. Same guards as <see cref="Create"/>; nothing changes if one of them fails.
+    /// </summary>
+    public void Reconfigure(Guid templateId, string name, TriggerType trigger, int? intervalDays, MeterType meterType, decimal? meterInterval, int leadTimeDays,
+        DateTimeOffset completedAt, decimal? meterAtCompletion, decimal? usageRatePerDay)
+    {
+        Guard.True(IsActive, "schedule.inactive", "A deactivated schedule cannot be edited. Create a new one.");
+        var trimmed = Validate(name, trigger, intervalDays, meterType, meterInterval, leadTimeDays);
+        if (UsesMeter(trigger)) Guard.True(meterAtCompletion.HasValue, "schedule.meter_required", "A meter-based schedule needs a meter reading at completion.");
+        if (meterAtCompletion is { } m) EnsureMeterInRange(m);
+        Apply(templateId, trimmed, trigger, intervalDays, meterType, meterInterval, leadTimeDays);
+        Advance(completedAt, meterAtCompletion, usageRatePerDay);
+    }
+
+    public static void EnsureMeterInRange(decimal meter) => Guard.True(meter is >= 0 and <= MaxMeter, "schedule.meter_baseline", $"The meter reading must be between 0 and {MaxMeter:N0}.");
 
     /// <summary>
     /// Called when a service log closes this schedule's work. Time trigger advances from the completion date;
@@ -45,8 +105,8 @@ public sealed class MaintenanceSchedule : TenantEntity
     {
         LastCompletedAt = completedAt; LastCompletedMeter = meterAtCompletion;
         NextDueAt = null; NextDueMeter = null;
-        if (Trigger is TriggerType.Time or TriggerType.WhicheverFirst) NextDueAt = completedAt.AddDays(IntervalDays!.Value);
-        if (Trigger is TriggerType.Meter or TriggerType.WhicheverFirst)
+        if (UsesTime(Trigger)) NextDueAt = completedAt.AddDays(IntervalDays!.Value);
+        if (UsesMeter(Trigger))
         {
             Guard.True(meterAtCompletion.HasValue, "schedule.meter_required", "A meter-based schedule needs a meter reading at completion.");
             NextDueMeter = meterAtCompletion!.Value + MeterInterval!.Value;
@@ -56,6 +116,40 @@ public sealed class MaintenanceSchedule : TenantEntity
     }
 
     public void Deactivate() => IsActive = false;
+}
+
+/// <summary>Which checklist template a schedule may use: the one a technician is actually offered on the scan page for that category.</summary>
+public static class ScheduleTemplateRule
+{
+    public static void EnsureEligible(ChecklistTemplate template, Guid assetCategoryId, bool hasPublishedVersion)
+    {
+        Guard.True(template.IsActive && template.Purpose == TemplatePurpose.Inspection && template.CategoryId == assetCategoryId, "schedule.template_mismatch",
+            "A schedule needs an active inspection template for the asset's category; a schedule on any other template can never be closed.");
+        Guard.True(hasPublishedVersion, "schedule.template_unpublished", "Publish the template first: technicians can only capture against a published version.");
+    }
+}
+
+/// <summary>"Counting starts from" is a calendar date at the site, stored as the UTC instant that day begins there.</summary>
+public static class ScheduleBaseline
+{
+    public static DateOnly Today(DateTimeOffset nowUtc, TimeZoneInfo siteZone) => DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(nowUtc, siteZone).DateTime);
+
+    public static DateTimeOffset StartOfDayUtc(DateOnly day, TimeZoneInfo siteZone)
+    {
+        var local = DateTime.SpecifyKind(day.ToDateTime(TimeOnly.MinValue), DateTimeKind.Unspecified);
+        while (siteZone.IsInvalidTime(local)) local = local.AddMinutes(30);   // midnight skipped by a clock change: the day starts when the clock resumes
+        var offset = siteZone.IsAmbiguousTime(local) ? siteZone.GetAmbiguousTimeOffsets(local).Max() : siteZone.GetUtcOffset(local);   // midnight repeated: the first one
+        return new DateTimeOffset(local, offset).ToUniversalTime();
+    }
+
+    /// <summary>The baseline instant for a chosen date, today at the site when none is given. A date after today at the site is refused.</summary>
+    public static DateTimeOffset Resolve(DateOnly? lastCompletedOn, DateTimeOffset nowUtc, TimeZoneInfo siteZone)
+    {
+        var today = Today(nowUtc, siteZone);
+        var day = lastCompletedOn ?? today;
+        Guard.True(day <= today, "schedule.baseline_future", "Counting cannot start in the future.");
+        return StartOfDayUtc(day, siteZone);
+    }
 }
 
 /// <summary>Turns a meter target into a calendar date from the observed accumulation rate. Linear on purpose: honest, not clever.</summary>
@@ -87,7 +181,7 @@ public static class UsageProjector
 /// </summary>
 public static class ComplianceCalculator
 {
-    public sealed record Input(IReadOnlyList<MaintenanceSchedule> Schedules, decimal? LatestMeter, DateTimeOffset NowUtc, TimeZoneInfo SiteZone, int DueSoonWindowDays = 7);
+    public sealed record Input(IReadOnlyList<MaintenanceSchedule> Schedules, decimal? LatestMeter, DateTimeOffset NowUtc, TimeZoneInfo SiteZone);
     public sealed record Result(ComplianceStatus Status, MaintenanceSchedule? Driver, int? DaysUntilDue);
 
     public static Result Compute(Input input)
@@ -108,7 +202,7 @@ public static class ComplianceCalculator
                 {
                     var dueLocal = DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(due, input.SiteZone).DateTime);
                     d = dueLocal.DayNumber - today.DayNumber;
-                    st = d < 0 ? ComplianceStatus.Overdue : d <= input.DueSoonWindowDays ? ComplianceStatus.DueSoon : ComplianceStatus.Compliant;
+                    st = d < 0 ? ComplianceStatus.Overdue : d <= s.LeadTimeDays ? ComplianceStatus.DueSoon : ComplianceStatus.Compliant;
                 }
                 if (s.NextDueMeter is { } dueMeter && input.LatestMeter is { } meter)
                 {

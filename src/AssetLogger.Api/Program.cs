@@ -38,6 +38,7 @@ else
 builder.Services.AddScoped<ComplianceService>();
 builder.Services.AddScoped<CaptureService>();
 builder.Services.AddScoped<AuditService>();
+builder.Services.AddScoped<ScheduleService>();
 builder.Services.AddSingleton<TokenService>();
 
 // ---- auth: JWT for API routes; public scan routes are anonymous ----
@@ -131,6 +132,7 @@ TagEndpoints.Map(app);
 TemplateEndpoints.Map(app);
 DashboardEndpoints.Map(app);
 ReportEndpoints.Map(app);
+ScheduleEndpoints.Map(app);
 DevBlobEndpoints.Map(app);
 
 // ---- serve the built React client (clients/app/dist copied to wwwroot in the Dockerfile) ----
