@@ -68,7 +68,7 @@ builder.Services.AddRateLimiter(o =>
     o.AddPolicy("scan", ctx => RateLimitPartition.GetFixedWindowLimiter(ctx.Connection.RemoteIpAddress?.ToString() ?? "anon",
         _ => new FixedWindowRateLimiterOptions { PermitLimit = 30, Window = TimeSpan.FromMinutes(1), QueueLimit = 0 }));
     o.AddPolicy("auth", ctx => RateLimitPartition.GetFixedWindowLimiter(ctx.Connection.RemoteIpAddress?.ToString() ?? "anon",
-        _ => new FixedWindowRateLimiterOptions { PermitLimit = 10, Window = TimeSpan.FromMinutes(1), QueueLimit = 0 }));
+        _ => new FixedWindowRateLimiterOptions { PermitLimit = cfg.GetValue("RateLimit:AuthPerMinute", 10), Window = TimeSpan.FromMinutes(1), QueueLimit = 0 }));
 });
 
 builder.Services.AddProblemDetails();
@@ -125,6 +125,7 @@ app.MapGet("/readyz", async (AssetLoggerDbContext db) => await db.Database.CanCo
 
 ScanEndpoints.Map(app);
 AuthEndpoints.Map(app);
+UserEndpoints.Map(app);
 CaptureEndpoints.Map(app);
 AssetEndpoints.Map(app);
 TagEndpoints.Map(app);

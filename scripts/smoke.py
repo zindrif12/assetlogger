@@ -8,6 +8,7 @@ Re-runnable: the capture meter is taken from the scan context (latest + 50), so 
 Note that every run appends one real service log for GEN-02 (logs are append-only); reset the DB to start clean.
 Exits 1 if any check fails.
 """
+from concurrent.futures import ThreadPoolExecutor
 import argparse, datetime, hashlib, json, sys, urllib.error, urllib.parse, urllib.request, uuid
 
 p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -158,7 +159,6 @@ if check("supervisor PIN login -> 200 (role Supervisor)", c == 200 and s.get("ro
         check(f"form: existing serial '{serial}' -> 422 asset.duplicate_serial", c == 422 and isinstance(j, dict) and j.get("code") == "asset.duplicate_serial", f"{c} {j}")
         c, found, _ = call("GET", f"/api/v1/assets?q={urllib.parse.quote(nm)}", token=adm); check("... and no asset was created", found == [], found)
     # Race: the same new serial from several devices at once. Exactly one wins; the rest are 422, never 500.
-    from concurrent.futures import ThreadPoolExecutor
     race_serial = f"SMK-RACE-{uuid.uuid4().hex[:8]}"
     with ThreadPoolExecutor(8) as pool:
         codes = sorted(pool.map(lambda i: call("POST", "/api/v1/assets", new_asset(f"Smoke race {i} {race_serial}", serialNumber=race_serial), sup)[0], range(8)))
@@ -172,6 +172,76 @@ if check("supervisor PIN login -> 200 (role Supervisor)", c == 200 and s.get("ro
     tag6 = uuid.uuid4().hex[:6]
     c, j, _ = call("POST", "/api/v1/assets/import?dryRun=false", raw=csv(f"Smoke blank A {tag6},Colombo,Pump,", f"Smoke blank B {tag6},Colombo,Pump,"), ctype="text/csv", token=adm)
     check("import: two rows with a blank serial -> both created", c == 200 and j.get("created") == 2 and not j.get("errors"), f"{c} {j}")
+
+print("\n[users] (design note 0001)")
+run = uuid.uuid4().hex[:8]   # unique per run so smoke stays re-runnable (users are never deleted)
+def u_create(email, role="Technician", **extra):
+    dto = {"fullName": f"Smoke user {run}", "email": email, "phone": None, "role": role, "password": None, "pin": None}
+    dto.update(extra); return call("POST", "/api/v1/users", dto, adm)
+def code(j): return j.get("code") if isinstance(j, dict) else None
+u_email = f"smoke.{run}@serendib.example"
+c, u, _ = u_create(u_email, pin="3917")
+if check("admin creates a technician with a PIN -> 201", c == 201 and u.get("role") == "Technician" and u.get("hasPin") is True and u.get("hasPassword") is False and u.get("isActive") is True, f"{c} {u}"):
+    check("the response carries no credential or hash", not ({"pin", "password", "pinHash", "passwordHash"} & set(u)) and "3917" not in json.dumps(u), u)
+    uid = u["id"]
+    c, j, _ = call("POST", "/api/v1/auth/pin", {"email": u_email, "pin": "3917"}); check("the new technician's PIN signs in -> 200", c == 200, f"{c} {j}")
+    c, j, _ = call("POST", f"/api/v1/users/{uid}/pin", {"pin": "7253"}, adm); check("reset the PIN -> 204", c == 204, f"{c} {j}")
+    c, _, _ = call("POST", "/api/v1/auth/pin", {"email": u_email, "pin": "3917"}); check("... the old PIN -> 401", c == 401, c)
+    c, _, _ = call("POST", "/api/v1/auth/pin", {"email": u_email, "pin": "7253"}); check("... the new PIN -> 200", c == 200, c)
+    c, j, _ = call("POST", f"/api/v1/users/{uid}/pin", {"pin": "1234"}, adm); check("PIN 1234 -> 422 user.pin_weak", c == 422 and code(j) == "user.pin_weak", f"{c} {j}")
+    c, j, _ = call("POST", f"/api/v1/users/{uid}/pin", {"pin": "12a4"}, adm); check("PIN 12a4 -> 422 user.pin_format", c == 422 and code(j) == "user.pin_format", f"{c} {j}")
+    c, j, _ = call("POST", f"/api/v1/users/{uid}/password", {"password": "short"}, adm); check("short password -> 422 user.password_weak", c == 422 and code(j) == "user.password_weak", f"{c} {j}")
+    c, j, _ = call("PUT", f"/api/v1/users/{uid}", {"fullName": f"Smoke user {run}", "phone": None, "role": "Admin"}, adm)
+    check("technician -> Admin without a password -> 422 user.credential_required", c == 422 and code(j) == "user.credential_required", f"{c} {j}")
+    c, j, _ = call("PUT", f"/api/v1/users/{uid}", {"fullName": f"Smoke renamed {run}", "phone": "0771234567", "role": "supervisor"}, adm)
+    check("edit name, phone and role (case-insensitive) -> 200", c == 200 and j.get("fullName") == f"Smoke renamed {run}" and j.get("phone") == "0771234567" and j.get("role") == "Supervisor", f"{c} {j}")
+    c, _, _ = call("POST", f"/api/v1/users/{uid}/deactivate", token=adm); check("deactivate -> 204", c == 204, c)
+    c, _, _ = call("POST", f"/api/v1/users/{uid}/deactivate", token=adm); check("... again is idempotent -> 204", c == 204, c)
+    c, _, _ = call("POST", "/api/v1/auth/pin", {"email": u_email, "pin": "7253"}); check("a deactivated user's PIN -> 401", c == 401, c)
+    c, lst, _ = call("GET", "/api/v1/users", token=adm); check("the default list hides inactive users", c == 200 and uid not in [x["id"] for x in lst], c)
+    c, lst, _ = call("GET", "/api/v1/users?includeInactive=true", token=adm); check("includeInactive=true lists them", c == 200 and uid in [x["id"] for x in lst], c)
+    c, _, _ = call("POST", f"/api/v1/users/{uid}/reactivate", token=adm); check("reactivate -> 204", c == 204, c)
+    c, _, _ = call("POST", f"/api/v1/users/{uid}/reactivate", token=adm); check("... again is idempotent -> 204", c == 204, c)
+    c, _, _ = call("POST", "/api/v1/auth/pin", {"email": u_email, "pin": "7253"}); check("a reactivated user signs in again -> 200", c == 200, c)
+    call("POST", f"/api/v1/users/{uid}/deactivate", token=adm)   # leave no live smoke accounts behind
+c, j, _ = call("GET", "/api/v1/users", token=tech); check("technician on GET /users -> 403", c == 403, c)
+c, j, _ = call("POST", "/api/v1/users", {"fullName": "x", "email": f"nope.{run}@serendib.example", "phone": None, "role": "Technician", "password": None, "pin": "7253"}, tech)
+check("technician on POST /users -> 403", c == 403, c)
+c, j, _ = call("GET", "/api/v1/users"); check("GET /users without a token -> 401", c == 401, c)
+c, j, _ = u_create(u_email.upper(), pin="7253"); check("duplicate email in different case -> 422 user.duplicate_email", c == 422 and code(j) == "user.duplicate_email", f"{c} {j}")
+c, j, _ = u_create(f"nocred.{run}@serendib.example"); check("technician without a PIN -> 422 user.credential_required", c == 422 and code(j) == "user.credential_required", f"{c} {j}")
+c, j, _ = u_create(f"nopass.{run}@serendib.example", role="OpsManager", pin="7253"); check("manager with only a PIN -> 422 user.credential_required", c == 422 and code(j) == "user.credential_required", f"{c} {j}")
+c, j, _ = u_create(f"bad.{run}@serendib.example", role="3", pin="7253"); check("numeric role '3' -> 422 validation.required", c == 422 and code(j) == "validation.required", f"{c} {j}")
+c, j, _ = u_create(f"bad.{run}@serendib.example", role="Wizard", pin="7253"); check("unknown role -> 422 validation.required", c == 422 and code(j) == "validation.required", f"{c} {j}")
+c, j, _ = u_create("not-an-email", pin="7253"); check("malformed email -> 422 validation.required", c == 422 and code(j) == "validation.required", f"{c} {j}")
+c, j, _ = u_create(f"weak.{run}@serendib.example", pin="1111"); check("PIN 1111 -> 422 user.pin_weak", c == 422 and code(j) == "user.pin_weak", f"{c} {j}")
+c, j, _ = call("GET", "/api/v1/users?includeInactive=true", token=adm)
+check("... and none of the rejected users was created", c == 200 and not [x for x in j if run in x["email"] and x["email"].split(".")[0] in ("nocred", "nopass", "bad", "weak", "nope")], f"{c}")
+c, j, _ = call("POST", f"/api/v1/users/{uuid.uuid4()}/pin", {"pin": "7253"}, adm); check("unknown user id -> 422 user.not_found", c == 422 and code(j) == "user.not_found", f"{c} {j}")
+c, me, _ = call("GET", "/api/v1/auth/me", token=adm)
+c, j, _ = call("PUT", f"/api/v1/users/{me['userId']}", {"fullName": "Disal (Admin)", "phone": None, "role": "OpsManager"}, adm); check("an Admin demoting themselves -> 422 user.self", c == 422 and code(j) == "user.self", f"{c} {j}")
+c, j, _ = call("POST", f"/api/v1/users/{me['userId']}/deactivate", token=adm); check("an Admin deactivating themselves -> 422 user.self", c == 422 and code(j) == "user.self", f"{c} {j}")
+# Last Admin: a second Admin is deactivated while still holding a valid 15-minute token (the accepted Phase 1 window) and tries to demote the seed Admin.
+a2_email = f"admin2.{run}@serendib.example"
+c, a2, _ = u_create(a2_email, role="Admin", password="Smoke-Admin-2!")
+if check("create a second Admin (password) -> 201", c == 201 and a2.get("role") == "Admin" and a2.get("hasPassword") is True, f"{c} {a2}"):
+    c, s2, _ = call("POST", "/api/v1/auth/session", {"email": a2_email, "password": "Smoke-Admin-2!"}); check("the second Admin signs in -> 200", c == 200, f"{c} {s2}")
+    adm2 = s2.get("accessToken")
+    c, _, _ = call("POST", f"/api/v1/users/{a2['id']}/deactivate", token=adm); check("the first Admin deactivates the second -> 204 (another Admin remains)", c == 204, c)
+    c, j, _ = call("PUT", f"/api/v1/users/{me['userId']}", {"fullName": "Disal (Admin)", "phone": None, "role": "Auditor"}, adm2)
+    check("demoting the last active Admin -> 422 user.last_admin", c == 422 and code(j) == "user.last_admin", f"{c} {j}")
+    c, j, _ = call("POST", f"/api/v1/users/{me['userId']}/deactivate", token=adm2)
+    check("deactivating the last active Admin -> 422 user.last_admin", c == 422 and code(j) == "user.last_admin", f"{c} {j}")
+    c, lst, _ = call("GET", "/api/v1/users", token=adm)
+    check("... and the seed Admin is still active and an Admin", any(x["id"] == me["userId"] and x["role"] == "Admin" and x["isActive"] for x in lst), f"{c}")
+# Race: the same new email from several browsers at once. One wins, the rest are 422 user.duplicate_email, never 500.
+race_email = f"race.{run}@serendib.example"
+with ThreadPoolExecutor(8) as ex:
+    results = list(ex.map(lambda i: u_create(race_email, pin="7253")[:2], range(8)))
+check("8 concurrent creations of one new email -> one 201, seven 422", sorted(r[0] for r in results) == [201] + [422] * 7, sorted(r[0] for r in results))
+check("... every loser is user.duplicate_email", all(code(r[1]) == "user.duplicate_email" for r in results if r[0] == 422), [r for r in results if r[0] == 422][:2])
+winner = next((r[1] for r in results if r[0] == 201), None)
+if winner: call("POST", f"/api/v1/users/{winner['id']}/deactivate", token=adm)
 
 print("\n[history export] (KI-04)")
 def fetch_raw(path, token=None):

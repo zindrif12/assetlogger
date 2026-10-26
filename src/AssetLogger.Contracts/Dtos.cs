@@ -58,3 +58,10 @@ public sealed record CreateTemplateDto(string Name, Guid? CategoryId, string Pur
 public sealed record AddItemDto(string Prompt, string Type, bool Mandatory, decimal? Min, decimal? Max, IReadOnlyList<string>? Choices, string? MapsTo);
 public sealed record SiteDto(Guid Id, string Name, string TimeZoneId);
 public sealed record CategoryDto(Guid Id, string Name, string MeterType);
+
+// ---- users (design note 0001) ----
+public sealed record UserDto(Guid Id, string FullName, string Email, string? Phone, string Role, bool IsActive, bool HasPassword, bool HasPin);
+public sealed record CreateUserDto(string FullName, string Email, string? Phone, string Role, string? Password, string? Pin);
+public sealed record UpdateUserDto(string FullName, string? Phone, string Role);
+public sealed record SetPinDto(string Pin);
+public sealed record SetPasswordDto(string Password);

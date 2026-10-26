@@ -4,6 +4,11 @@ import { VitePWA } from "vite-plugin-pwa";
 
 // The capture portal is an offline-first PWA: the app shell is precached; template versions and documents are
 // immutable so they are cached first; API data is network-first with a cached fallback.
+// Ports come from the environment so several people can run the app side by side: ASSETLOGGER_WEB_PORT for this dev server,
+// ASSETLOGGER_API_PORT for the API it proxies to. strictPort: a taken port fails loudly instead of drifting to the next one.
+const webPort = Number(process.env.ASSETLOGGER_WEB_PORT ?? 5173);
+const api = `http://localhost:${process.env.ASSETLOGGER_API_PORT ?? 8080}`;
+
 export default defineConfig({
   plugins: [
     react(),
@@ -31,6 +36,6 @@ export default defineConfig({
       },
     }),
   ],
-  server: { port: 5173, proxy: { "/api": "http://localhost:8080", "/dev-blob": "http://localhost:8080" } },
+  server: { port: webPort, strictPort: true, proxy: { "/api": api, "/dev-blob": api } },
   build: { sourcemap: false, target: "es2020" },
 });
