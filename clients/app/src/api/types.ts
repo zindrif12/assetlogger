@@ -25,3 +25,14 @@ export interface TagDto { id: string; token: string; shortCode: string; scanUrl:
 export interface MetaDto { sites: { id: string; name: string; timeZoneId: string }[]; categories: { id: string; name: string; meterType: string }[] }
 export interface ImportResultDto { created: number; skipped: number; errors: string[]; dryRun: boolean }
 export interface CreateAssetDto { name: string; siteId: string; categoryId: string; location: string | null; make: string | null; model: string | null; serialNumber: string | null; criticality: string; installDate: string | null; warrantyExpiry: string | null; bindTagId: string | null; parentAssetId: string | null; initialMeter?: number | null }
+
+// Schedules (design note 0001, section 2). `trigger` and `meterType` are enum names; lastCompletedOn is YYYY-MM-DD in the site's time zone.
+export type Trigger = "Time" | "Meter" | "WhicheverFirst";
+export interface ScheduleDto { id: string; assetId: string; assetName: string; siteName: string; templateId: string; templateName: string; name: string; trigger: Trigger; intervalDays: number | null; meterType: string; meterInterval: number | null; leadTimeDays: number; lastCompletedAt: string | null; lastCompletedMeter: number | null; nextDueAt: string | null; nextDueMeter: number | null; isActive: boolean; compliance: ComplianceDto }
+export interface ScheduleRequestDto { assetId: string; templateId: string; name: string; trigger: Trigger; intervalDays: number | null; meterInterval: number | null; leadTimeDays: number; lastCompletedOn: string | null; lastCompletedMeter: number | null }
+export interface BulkScheduleRequestDto { categoryId: string; siteId: string | null; templateId: string; name: string; trigger: Trigger; intervalDays: number | null; meterInterval: number | null; leadTimeDays: number; lastCompletedOn: string | null; dryRun: boolean }
+export interface BulkScheduleItemDto { assetId: string; assetName: string; outcome: "created" | "exists" | "meter_required"; message: string | null }
+export interface BulkScheduleResultDto { created: number; skipped: number; items: BulkScheduleItemDto[]; dryRun: boolean }
+// GET /schedules/options?assetId= or ?categoryId= : what the form needs that the asset list doesn't carry. With categoryId, assetId/siteTimeZoneId/latestMeter are null.
+export interface ScheduleTemplateOptionDto { id: string; name: string; publishedVersion: number }
+export interface ScheduleOptionsDto { categoryId: string; categoryName: string; meterType: string; assetId: string | null; siteTimeZoneId: string | null; latestMeter: number | null; templates: ScheduleTemplateOptionDto[] }

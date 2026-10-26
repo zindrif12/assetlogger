@@ -32,15 +32,27 @@ public sealed class ComplianceService
     public async Task<MeterReading?> LatestMeterAsync(Guid assetId, CancellationToken ct)
         => await _db.Readings.Where(r => r.AssetId == assetId).OrderByDescending(r => r.ReadAt).FirstOrDefaultAsync(ct);
 
+    /// <summary>Latest reading per asset via a correlated max — translates to plain SQL on every EF Core 8 provider.</summary>
+    public async Task<Dictionary<Guid, decimal?>> LatestMetersAsync(IReadOnlyCollection<Guid> assetIds, CancellationToken ct)
+        => await _db.Readings
+            .Where(r => assetIds.Contains(r.AssetId) && r.ReadAt == _db.Readings.Where(x => x.AssetId == r.AssetId).Max(x => x.ReadAt))
+            .Select(r => new { r.AssetId, Value = (decimal?)r.Value })
+            .ToDictionaryAsync(x => x.AssetId, x => x.Value, ct);
+
+    /// <summary>The asset's observed usage per day from its last 8 readings, plus an optional extra point (the capture being committed).</summary>
+    public async Task<decimal?> UsageRateAsync(Guid assetId, (DateTimeOffset At, decimal Value)? extra, CancellationToken ct)
+    {
+        var recent = await _db.Readings.Where(r => r.AssetId == assetId).OrderByDescending(r => r.ReadAt).Take(8).Select(r => new { r.ReadAt, r.Value }).ToListAsync(ct);
+        var pts = recent.Select(r => (r.ReadAt, r.Value)).ToList();
+        if (extra is { } e) pts.Add((e.At, e.Value));
+        return UsageProjector.RatePerDay(pts);
+    }
+
     public async Task<Dictionary<Guid, ComplianceCalculator.Result>> ForAllAsync(IReadOnlyList<Asset> assets, Dictionary<Guid, Site> sites, CancellationToken ct)
     {
         var ids = assets.Select(a => a.Id).ToList();
         var schedules = await _db.Schedules.Where(s => ids.Contains(s.AssetId) && s.IsActive).ToListAsync(ct);
-        // latest reading per asset via a correlated max — translates to plain SQL on every EF Core 8 provider
-        var latest = await _db.Readings
-            .Where(r => ids.Contains(r.AssetId) && r.ReadAt == _db.Readings.Where(x => x.AssetId == r.AssetId).Max(x => x.ReadAt))
-            .Select(r => new { r.AssetId, Value = (decimal?)r.Value })
-            .ToDictionaryAsync(x => x.AssetId, x => x.Value, ct);
+        var latest = await LatestMetersAsync(ids, ct);
         var byAsset = schedules.GroupBy(s => s.AssetId).ToDictionary(g => g.Key, g => (IReadOnlyList<MaintenanceSchedule>)g.ToList());
         var now = _clock.UtcNow;
         return assets.ToDictionary(a => a.Id, a => ComplianceCalculator.Compute(new(
@@ -94,12 +106,8 @@ public sealed class CaptureService
                 var meterAtCompletion = log.Readings.OrderByDescending(r => r.ReadAt).Select(r => (decimal?)r.Value).FirstOrDefault();
                 var schedules = await _db.Schedules.Where(s => s.AssetId == asset.Id && s.TemplateId == version.TemplateId && s.IsActive).ToListAsync(ct);
                 decimal? rate = null;
-                if (schedules.Any(s => s.Trigger != TriggerType.Time))
-                {
-                    var recent = await _db.Readings.Where(r => r.AssetId == asset.Id).OrderByDescending(r => r.ReadAt).Take(8).Select(r => new { r.ReadAt, r.Value }).ToListAsync(ct);
-                    var pts = recent.Select(r => (r.ReadAt, r.Value)).ToList(); if (meterAtCompletion is { } m) pts.Add((log.CapturedAt, m));
-                    rate = UsageProjector.RatePerDay(pts);
-                }
+                if (schedules.Any(s => MaintenanceSchedule.UsesMeter(s.Trigger)))
+                    rate = await _compliance.UsageRateAsync(asset.Id, meterAtCompletion is { } m ? (log.CapturedAt, m) : null, ct);
                 foreach (var s in schedules) s.Advance(log.CapturedAt, meterAtCompletion ?? s.LastCompletedMeter, rate);
                 _audit.Record(tenantId, "service_log", log.Id, "committed", technicianId, new { log.SubmissionId, log.CorrelationId, responses = log.Responses.Count, readings = log.Readings.Count, attachments = log.Attachments.Count });
                 await _db.SaveChangesAsync(acceptAllChangesOnSuccess: false, ct);

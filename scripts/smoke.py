@@ -215,5 +215,149 @@ if check("create a template -> 201 with a draft v1", c == 201 and bool(t.get("ve
         counts = [len(v["dto"]["items"]) for v in mine.get("versions", [])]
         check("list: v1 still has 2 items, v2 has 3", counts == [2, 3], f"{c} {counts}")
 
+print("\n[schedules] (design note 0001, #17)")
+GENERATOR, BENTOTA = "019930a0-0000-7000-8000-000000000031", "019930a0-0000-7000-8000-000000000012"
+FIRE_CAT = "019930a0-0000-7000-8000-000000000035"
+run = uuid.uuid4().hex[:6]
+code_of = lambda j: j.get("code") if isinstance(j, dict) else None
+
+def new_draft_template(name, category):
+    # Drafts only: adding items to a new template is the template editor's job (issue #7), the seeded 500-hour service is the published one.
+    c, t, _ = call("POST", "/api/v1/templates", {"name": name, "categoryId": category, "purpose": "Inspection"}, adm)
+    return t["templateId"] if c == 201 else None
+
+def new_generator(name, site=SITE, meter=None):
+    c, a, _ = call("POST", "/api/v1/assets", new_asset(name, categoryId=GENERATOR, siteId=site, initialMeter=meter), adm)
+    return a["id"] if c == 201 else None
+
+tpl = "019930a0-0000-7000-8000-000000000061"   # seeded 500-hour service: Generator, inspection, v1 published
+tpl_draft = new_draft_template(f"Smoke draft {run}", GENERATOR)
+tpl_pump = new_draft_template(f"Smoke pump {run}", PUMP)
+gen_a = new_generator(f"Smoke gen A {run}", meter=1000)
+if not check("fixtures: generator draft + pump draft template, generator with a 1000 h reading", all([tpl, tpl_draft, tpl_pump, gen_a])):
+    sys.exit("cannot continue the schedule checks without fixtures")
+
+def sched(asset, template, **kw):
+    dto = {"assetId": asset, "templateId": template, "name": f"Smoke 500 h {run}", "trigger": "WhicheverFirst", "intervalDays": 90, "meterInterval": 500,
+           "leadTimeDays": 14, "lastCompletedOn": None, "lastCompletedMeter": None}
+    dto.update(kw); return call("POST", "/api/v1/schedules", dto, adm)
+
+# options: what the form offers
+c, o, _ = call("GET", f"/api/v1/schedules/options?assetId={gen_a}", token=adm)
+check("options by asset -> 200 with the category, its meter type, the site zone and the latest meter",
+      c == 200 and o.get("categoryId") == GENERATOR and o.get("meterType") == "Hours" and o.get("siteTimeZoneId") == "Asia/Colombo" and o.get("latestMeter") == 1000, f"{c} {o}")
+ids = [t["id"] for t in o.get("templates", [])] if isinstance(o, dict) else []
+check("options list the published inspection template, not the unpublished draft", tpl in ids and tpl_draft not in ids and tpl_pump not in ids, ids)
+c, o, _ = call("GET", f"/api/v1/schedules/options?categoryId={GENERATOR}", token=adm)
+check("options by category -> 200 (no asset, no meter)", c == 200 and o.get("assetId") is None and o.get("latestMeter") is None and tpl in [t["id"] for t in o.get("templates", [])], f"{c} {o}")
+c, o, _ = call("GET", "/api/v1/schedules/options", token=adm); check("options with neither asset nor category -> 422 validation.required", c == 422 and code_of(o) == "validation.required", f"{c} {o}")
+c, _, _ = call("GET", f"/api/v1/schedules/options?assetId={gen_a}", token=tech); check("options for a technician -> 200 (read)", c == 200, c)
+
+# a new asset has no schedule: Unscheduled, and it flips once one is created
+c, found, _ = call("GET", f"/api/v1/assets?q={urllib.parse.quote(f'Smoke gen A {run}')}", token=adm)
+check("an asset with no schedule is Unscheduled", c == 200 and [a["compliance"] for a in found] == ["Unscheduled"], f"{c} {found}")
+
+# create
+c, s1, _ = sched(gen_a, tpl)
+ok = check("create (whichever first, baseline today) -> 201", c == 201 and isinstance(s1, dict) and s1.get("id"), f"{c} {s1}")
+if ok:
+    check("... carries the asset, template, category meter type and both limits",
+          s1["assetId"] == gen_a and s1["templateId"] == tpl and s1["meterType"] == "Hours" and s1["trigger"] == "WhicheverFirst" and s1["intervalDays"] == 90 and s1["meterInterval"] == 500 and s1["isActive"] is True, s1)
+    check("... baseline is the latest reading, so next due is +500 h and ~90 days ahead",
+          s1["lastCompletedMeter"] == 1000 and s1["nextDueMeter"] == 1500 and s1["nextDueAt"] is not None and s1["compliance"]["status"] == "Compliant", s1)
+    c, found, _ = call("GET", f"/api/v1/assets?q={urllib.parse.quote(f'Smoke gen A {run}')}", token=adm)
+    check("the asset list now shows it Compliant", [a["compliance"] for a in found] == ["Compliant"], found)
+    c, j, _ = call("GET", f"/api/v1/schedules?assetId={gen_a}", token=adm)
+    check("list by asset -> 200 with the schedule", c == 200 and [x["id"] for x in j] == [s1["id"]], f"{c} {j}")
+    c, j, _ = call("GET", f"/api/v1/schedules?categoryId={GENERATOR}&siteId={SITE}", token=adm)
+    check("list by category and site includes it", c == 200 and s1["id"] in [x["id"] for x in j], f"{c} {str(j)[:160]}")
+    c, j, _ = call("GET", f"/api/v1/schedules?siteId={BENTOTA}&categoryId={GENERATOR}", token=adm)
+    check("list filtered to another site excludes it", c == 200 and s1["id"] not in [x["id"] for x in j], f"{c} {str(j)[:160]}")
+    seeded = next((x for x in call("GET", f"/api/v1/schedules?assetId={GEN}", token=adm)[1] or [] if x["id"] == "019930a0-0000-7000-8000-000000000091"), {})
+    check("the seeded GEN-02 schedule is listed, whichever-first, advanced by the capture above (Compliant)",
+          seeded.get("trigger") == "WhicheverFirst" and seeded.get("meterType") == "Hours" and seeded.get("lastCompletedMeter") == meter and seeded.get("compliance", {}).get("status") == "Compliant", seeded)
+    c, j, _ = sched(gen_a, tpl, name="Same template again"); check("same asset + template again -> 422 schedule.duplicate", c == 422 and code_of(j) == "schedule.duplicate", f"{c} {j}")
+
+c, j, _ = sched(gen_a, tpl_pump, name="Wrong category"); check("template of another category -> 422 schedule.template_mismatch", c == 422 and code_of(j) == "schedule.template_mismatch", f"{c} {j}")
+c, j, _ = sched(gen_a, tpl_draft, name="Draft only"); check("template with no published version -> 422 schedule.template_unpublished", c == 422 and code_of(j) == "schedule.template_unpublished", f"{c} {j}")
+c, j, _ = sched(gen_a, str(uuid.uuid4()), name="No such template"); check("unknown template -> 422 template.not_found", c == 422 and code_of(j) == "template.not_found", f"{c} {j}")
+c, j, _ = sched(str(uuid.uuid4()), tpl, name="No such asset"); check("unknown asset -> 422 asset.not_found", c == 422 and code_of(j) == "asset.not_found", f"{c} {j}")
+c, j, _ = sched(gen_a, tpl, name="Bad trigger", trigger="Sometimes"); check("unknown trigger -> 422 schedule.trigger", c == 422 and code_of(j) == "schedule.trigger", f"{c} {j}")
+c, j, _ = sched(gen_a, tpl, name="No interval", trigger="Time", intervalDays=None); check("time trigger without days -> 422 schedule.interval_days", c == 422 and code_of(j) == "schedule.interval_days", f"{c} {j}")
+c, j, _ = sched(gen_a, tpl, name="Huge interval", trigger="Time", intervalDays=99999); check("interval over 10 years -> 422 schedule.interval_days", c == 422 and code_of(j) == "schedule.interval_days", f"{c} {j}")
+c, j, _ = sched(gen_a, tpl, name="Lead", leadTimeDays=400); check("lead time over 90 days -> 422 schedule.lead_time", c == 422 and code_of(j) == "schedule.lead_time", f"{c} {j}")
+c, j, _ = sched(gen_a, tpl, name="  "); check("blank name -> 422 validation.required", c == 422 and code_of(j) == "validation.required", f"{c} {j}")
+c, j, _ = sched(gen_a, tpl, name="x" * 161); check("name over 160 characters -> 422 validation.too_long", c == 422 and code_of(j) == "validation.too_long", f"{c} {j}")
+fire_asset = None
+c, a, _ = call("POST", "/api/v1/assets", new_asset(f"Smoke fire ext {run}", categoryId=FIRE_CAT), adm)
+if check("fixture: a fire extinguisher (no meter)", c == 201, f"{c} {a}"):
+    c, j, _ = sched(a["id"], tpl, name="Meter on fire", trigger="Meter", intervalDays=None)
+    check("meter trigger on a no-meter category -> 422 schedule.meter_type", c == 422 and code_of(j) == "schedule.meter_type", f"{c} {j}")
+gen_b = new_generator(f"Smoke gen B {run}")
+if check("fixture: a generator with no reading", bool(gen_b)):
+    c, j, _ = sched(gen_b, tpl, name="Future", trigger="Time", meterInterval=None, lastCompletedOn=(datetime.date.today() + datetime.timedelta(days=3)).isoformat())
+    check("baseline date in the future -> 422 schedule.baseline_future", c == 422 and code_of(j) == "schedule.baseline_future", f"{c} {j}")
+    c, j, _ = sched(gen_b, tpl, name="Needs a reading", trigger="Meter", intervalDays=None)
+    check("meter trigger with no reading and no baseline meter -> 422 schedule.meter_required", c == 422 and code_of(j) == "schedule.meter_required", f"{c} {j}")
+    c, j, _ = sched(gen_b, tpl, name="Time only", trigger="Time", meterInterval=None, lastCompletedOn=(datetime.date.today() - datetime.timedelta(days=100)).isoformat())
+    check("time-only schedule with a baseline 100 days ago -> 201 and Overdue", c == 201 and j["compliance"]["status"] == "Overdue", f"{c} {j}")
+c, j, _ = call("POST", "/api/v1/schedules", {"assetId": gen_a}, adm); check("malformed body -> 4xx, never 500", 400 <= c < 500, c)
+
+# roles
+c, _, _ = call("POST", "/api/v1/schedules", {}, tech); check("technician creating a schedule -> 403", c == 403, c)
+c, _, _ = call("POST", "/api/v1/schedules", {}, sup); check("supervisor creating a schedule -> 403", c == 403, c)
+c, _, _ = call("GET", "/api/v1/schedules"); check("list without a token -> 401", c == 401, c)
+
+# update + deactivate
+if ok:
+    c, u, _ = call("PUT", f"/api/v1/schedules/{s1['id']}", {"assetId": gen_a, "templateId": tpl, "name": f"Smoke 250 h {run}", "trigger": "Meter", "intervalDays": None,
+                   "meterInterval": 250, "leadTimeDays": 7, "lastCompletedOn": None, "lastCompletedMeter": None}, adm)
+    check("update to a meter-only 250 h schedule -> 200, next due recomputed from the same baseline",
+          c == 200 and u["trigger"] == "Meter" and u["intervalDays"] is None and u["meterInterval"] == 250 and u["nextDueMeter"] == 1250 and u["nextDueAt"] is None and u["name"].endswith("250 h " + run), f"{c} {u}")
+    c, j, _ = call("PUT", f"/api/v1/schedules/{s1['id']}", {"assetId": GEN, "templateId": tpl, "name": "Move", "trigger": "Time", "intervalDays": 30, "meterInterval": None,
+                   "leadTimeDays": 7, "lastCompletedOn": None, "lastCompletedMeter": None}, adm)
+    check("update that tries to move the schedule to another asset -> 422 schedule.asset_immutable", c == 422 and code_of(j) == "schedule.asset_immutable", f"{c} {j}")
+    c, j, _ = call("PUT", f"/api/v1/schedules/{uuid.uuid4()}", {"assetId": gen_a, "templateId": tpl, "name": "x", "trigger": "Time", "intervalDays": 30, "meterInterval": None,
+                   "leadTimeDays": 7, "lastCompletedOn": None, "lastCompletedMeter": None}, adm)
+    check("update of an unknown schedule -> 422 schedule.not_found", c == 422 and code_of(j) == "schedule.not_found", f"{c} {j}")
+    c, _, _ = call("PUT", f"/api/v1/schedules/{s1['id']}", {}, tech); check("technician updating a schedule -> 403", c == 403, c)
+    c, _, _ = call("POST", f"/api/v1/schedules/{s1['id']}/deactivate", token=tech); check("technician deactivating a schedule -> 403", c == 403, c)
+    c, _, _ = call("POST", f"/api/v1/schedules/{s1['id']}/deactivate", token=adm); check("deactivate -> 204", c == 204, c)
+    c, _, _ = call("POST", f"/api/v1/schedules/{s1['id']}/deactivate", token=adm); check("deactivate again -> 204 (idempotent)", c == 204, c)
+    c, j, _ = call("GET", f"/api/v1/schedules?assetId={gen_a}", token=adm); check("inactive schedules are hidden from the default list", c == 200 and j == [], f"{c} {j}")
+    c, j, _ = call("GET", f"/api/v1/schedules?assetId={gen_a}&includeInactive=true", token=adm)
+    check("... and shown with includeInactive=true, Unscheduled", c == 200 and len(j) == 1 and j[0]["isActive"] is False and j[0]["compliance"]["status"] == "Unscheduled", f"{c} {j}")
+    c, j, _ = call("PUT", f"/api/v1/schedules/{s1['id']}", {"assetId": gen_a, "templateId": tpl, "name": "Revive", "trigger": "Time", "intervalDays": 30, "meterInterval": None,
+                   "leadTimeDays": 7, "lastCompletedOn": None, "lastCompletedMeter": None}, adm)
+    check("editing a deactivated schedule -> 422 schedule.inactive", c == 422 and code_of(j) == "schedule.inactive", f"{c} {j}")
+    c, j, _ = sched(gen_a, tpl, name="Replacement", trigger="Time", meterInterval=None)
+    check("a deactivated schedule frees the template: create again -> 201", c == 201, f"{c} {j}")
+
+# bulk: every generator at Bentota (a site the demo data keeps to itself); one already has a schedule, one has no reading
+b1 = new_generator(f"Smoke bulk 1 {run}", site=BENTOTA, meter=200)
+b2 = new_generator(f"Smoke bulk 2 {run}", site=BENTOTA)
+b3 = new_generator(f"Smoke bulk 3 {run}", site=BENTOTA, meter=300)
+if check("fixtures: three generators at Bentota (reading, no reading, reading)", all([b1, b2, b3])):
+    c, pre, _ = sched(b3, tpl, name="Already scheduled")
+    check("fixture: b3 already has the schedule", c == 201, f"{c} {pre}")
+    bulk = lambda dry, **kw: call("POST", "/api/v1/schedules/bulk", {"categoryId": GENERATOR, "siteId": BENTOTA, "templateId": tpl, "name": f"Bulk 500 h {run}", "trigger": "Meter",
+                                  "intervalDays": None, "meterInterval": 500, "leadTimeDays": 14, "lastCompletedOn": None, "dryRun": dry, **kw}, adm)
+    c, d, _ = bulk(True)
+    out = {i["assetId"]: i["outcome"] for i in d.get("items", [])} if isinstance(d, dict) else {}
+    check("bulk dry run -> 200, dryRun true; reading -> created, no reading -> meter_required, already scheduled -> exists",
+          c == 200 and d.get("dryRun") is True and out.get(b1) == "created" and out.get(b2) == "meter_required" and out.get(b3) == "exists", f"{c} {d}")
+    check("... counts add up", d.get("created") == sum(v == "created" for v in out.values()) and d.get("skipped") == sum(v != "created" for v in out.values()), d)
+    c, j, _ = call("GET", f"/api/v1/schedules?assetId={b1}", token=adm); check("a dry run wrote nothing", c == 200 and j == [], f"{c} {j}")
+    c, d2, _ = bulk(False)
+    check("bulk commit -> 200, same outcomes, dryRun false", c == 200 and d2.get("dryRun") is False and {i["assetId"]: i["outcome"] for i in d2.get("items", [])} == out, f"{c} {d2}")
+    c, j, _ = call("GET", f"/api/v1/schedules?assetId={b1}", token=adm)
+    check("... the schedule now exists on b1 (meter, baseline 200 so due at 700) and not on b2",
+          len(j) == 1 and j[0]["nextDueMeter"] == 700 and j[0]["trigger"] == "Meter" and call("GET", f"/api/v1/schedules?assetId={b2}", token=adm)[1] == [], f"{c} {j}")
+    c, d3, _ = bulk(False); check("bulk again -> nothing new created (idempotent)", c == 200 and d3.get("created") == 0, f"{c} {d3}")
+    c, j, _ = bulk(False, categoryId=str(uuid.uuid4())); check("bulk with an unknown category -> 422 category.not_found", c == 422 and code_of(j) == "category.not_found", f"{c} {j}")
+    c, j, _ = bulk(False, siteId=str(uuid.uuid4())); check("bulk with an unknown site -> 422 site.not_found", c == 422 and code_of(j) == "site.not_found", f"{c} {j}")
+    c, j, _ = bulk(True, templateId=tpl_pump); check("bulk with a template of another category -> 422 schedule.template_mismatch", c == 422 and code_of(j) == "schedule.template_mismatch", f"{c} {j}")
+    c, _, _ = call("POST", "/api/v1/schedules/bulk", {}, tech); check("technician bulk -> 403", c == 403, c)
+
 print(f"\n{'OK' if not failures else 'FAILED'}: {len(failures)} failure(s)" + "".join(f"\n  - {f}" for f in failures))
 sys.exit(1 if failures else 0)
