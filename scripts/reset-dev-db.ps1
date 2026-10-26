@@ -10,11 +10,12 @@
 
 .NOTES
   Destroys all data in the target database. Stop the API first or its connections are terminated (DROP ... WITH (FORCE), PostgreSQL 13+).
+  -Database defaults to ASSETLOGGER_DB when it is set, otherwise assetlogger, so each person resets only their own database.
   PGCLIENTENCODING=UTF8 is forced: on Windows psql otherwise reads the UTF-8 seed as WIN1252 and stores "·" as "Â·".
 #>
 [CmdletBinding()]
 param(
-    [ValidatePattern("^[a-z_][a-z0-9_]*$")][string]$Database = "assetlogger",
+    [string]$Database = $(if ($env:ASSETLOGGER_DB) { $env:ASSETLOGGER_DB } else { "assetlogger" }),
     [string]$DbHost = "localhost",
     [int]$Port = 5432,
     [string]$User = "postgres",
@@ -24,6 +25,9 @@ param(
     [string]$TechnicianPin = "2468"
 )
 $ErrorActionPreference = "Stop"
+# Checked here rather than with [ValidatePattern]: PowerShell does not validate default values, and this one can come
+# from the environment. The name is interpolated into DROP/CREATE DATABASE.
+if ($Database -notmatch "^[a-z_][a-z0-9_]*$") { throw "Invalid database name '$Database'." }
 $root = Split-Path -Parent $PSScriptRoot
 
 if (-not $Psql) {

@@ -58,6 +58,19 @@ Without a built client, `http://localhost:8080/t/{token}` returns 404 from the A
 
 **Windows: seed encoding.** `db/seed_dev.sql` is UTF-8. On Windows `psql` defaults to the console code page (WIN1252), so loading the seed by hand stores `·` `—` `°` as `Â·` `â€”` `Â°` and the app shows them that way. `reset-dev-db.ps1` sets `PGCLIENTENCODING=UTF8` for you; if you run `psql -f` yourself, set it first (`$env:PGCLIENTENCODING = "UTF8"` in PowerShell, `export PGCLIENTENCODING=UTF8` in bash). A database loaded the wrong way has to be reloaded — re-run the reset script.
 
+### Several people on one machine
+
+Each person uses their own database, API port and Vite port, set once per shell (PowerShell; use `export` in bash):
+
+```powershell
+$env:ASSETLOGGER_DB = "assetlogger_be"; $env:ASSETLOGGER_API_PORT = "8081"; $env:ASSETLOGGER_WEB_PORT = "5174"
+powershell -ExecutionPolicy Bypass -File scripts/gate.ps1      # the whole gate: build, test, client build, reset, API, smoke
+powershell -ExecutionPolicy Bypass -File scripts/run-api.ps1   # the API on your port against your database
+cd clients/app; npm run dev                                     # Vite on your port, proxying to your API
+```
+
+`reset-dev-db.ps1`, `run-api.ps1` and `gate.ps1` take the same values as `-Database` / `-Port` when you'd rather pass them. With none of these set everything falls back to `assetlogger`, 8080 and 5173. `run-api.ps1` also points `PublicBaseUrl` (photo upload URLs from the local blob store) at your own port and keeps blobs in `%TEMP%\assetlogger-blobs-<database>`; `gate.ps1` refuses to start if your port is taken and writes the API log to `%TEMP%\assetlogger-gate-<database>.log`.
+
 ### API smoke test
 
 With the API running:
