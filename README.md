@@ -70,6 +70,18 @@ It checks health, scan outcomes (resolved / unbound / 404), that `/t/{token}` is
 
 It is safe to re-run: the meter it submits is the current reading + 50. Each run appends one real service log to GEN-02 (logs are append-only by design), so run `scripts/reset-dev-db.ps1` when you want the demo data back to its seeded state.
 
+### End-to-end test (Playwright, offline included)
+
+`clients/app/e2e/capture-loop.spec.ts` drives the capture loop on an emulated phone (Pixel 7, Chromium) against the API serving the **built** client, so the real service worker is in play. It scans GEN-02, signs in with a PIN, cuts the network (and proves the API is unreachable), reloads and completes the checklist offline with a meter reading and a photo, and holds to submit (a plain tap must not submit). The record must wait on the phone, with nothing reaching the server. When the network comes back it syncs by itself, the manager sees it in the asset's history, and the photo on the server must hash to what the phone declared.
+
+```bash
+# fresh database + API serving clients/app/dist (see "Run it locally"), then:
+cd clients/app && npx playwright install chromium     # once
+E2E_BASE_URL=http://localhost:8080 npm run e2e          # traces and screenshots of failures in test-results/
+```
+
+Each run appends one service log to GEN-02, with the meter at current + 50. CI runs it on every PR (`.github/workflows/e2e.yml`) with the API connected as `assetlogger_app`.
+
 ### Manual smoke path (browser)
 
 Open `http://localhost:5173/t/GEN02demoTokenAbc123XYZq` → asset context → *Start 500-hour service* → sign in with `ruwan@serendib.example` / PIN `2468` → answer, enter a meter above the current reading (12 847 on a fresh seed), take a photo → hold to submit → `/queue`. Then `http://localhost:5173/admin` as `admin@serendib.example` / `Admin123!`.
@@ -107,6 +119,6 @@ Leaving `R2__AccountId` empty makes the API use the local-disk object store (`/d
 1. Compile & fix the API layer; run the smoke path end to end against R2.
 2. Template authoring UI (API is done); registration packs moved into Registration-purpose templates.
 3. Label sheet PDF (QRCoder PNGs are already produced per tag).
-4. Playwright E2E for the capture loop incl. flight-mode.
+4. Playwright E2E for the capture loop incl. flight-mode — first spec in `clients/app/e2e/`; next: registration of a pool tag, correction logs, revoked tag offline.
 5. Pilot with 3 sites — Phase 1 exit criterion: 4 weeks unsupervised, > 80 % capture rate.
 6. Phase 2: schedules UI, work orders, defects → notifications, audit export, Business Central connector.

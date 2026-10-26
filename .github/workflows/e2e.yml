@@ -1,0 +1,83 @@
+name: e2e
+on: { push: { branches: [main] }, pull_request: {} }
+concurrency: { group: "e2e-${{ github.ref }}", cancel-in-progress: true }
+permissions: { contents: read }
+
+jobs:
+  # Playwright on an emulated phone (Pixel 7, Chromium) against the API serving the built client, as production does:
+  # scan → sign in → offline → capture with meter + photo → hold to submit → queued → online → synced → manager history.
+  playwright:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    services:
+      postgres:
+        image: postgres:16-alpine          # the production image (deploy/docker-compose.yml)
+        env: { POSTGRES_PASSWORD: postgres, POSTGRES_DB: assetlogger }
+        ports: ["5432:5432"]
+        options: --health-cmd "pg_isready -U postgres" --health-interval 5s --health-retries 10
+    env:
+      PGHOST: localhost
+      PGUSER: postgres
+      PGPASSWORD: postgres
+      PGDATABASE: assetlogger
+      PGCLIENTENCODING: UTF8
+      DOTNET_NOLOGO: "1"
+      DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with: { dotnet-version: 8.0.x }
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm, cache-dependency-path: clients/app/package-lock.json }
+
+      - name: build API and client
+        run: |
+          dotnet build src/AssetLogger.Api -c Release
+          cd clients/app && npm ci --no-audit --no-fund && npm run build
+      - name: database (migrations, seed, demo credentials)
+        run: |
+          psql -v ON_ERROR_STOP=1 -qc "CREATE TABLE IF NOT EXISTS schema_migration(version varchar(20) PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now());"
+          for f in db/migrations/[0-9]*_*.sql; do
+            v=$(basename "$f" | cut -d_ -f1)
+            psql -v ON_ERROR_STOP=1 -q --single-transaction -f "$f" -c "INSERT INTO schema_migration(version) VALUES ('$v');"
+          done
+          psql -v ON_ERROR_STOP=1 -q -f db/seed_dev.sql
+          hash() { dotnet run -c Release --no-build --no-launch-profile --project src/AssetLogger.Api -- hash "$1" | tail -n 1; }
+          a=$(hash 'Admin123!'); p=$(hash '2468')
+          case "$a$p" in PBKDF2\$*PBKDF2\$*) ;; *) echo "hash command failed" >&2; exit 1 ;; esac
+          psql -v ON_ERROR_STOP=1 -q -c "UPDATE app_user SET password_hash = '$a' WHERE email = 'admin@serendib.example';" \
+            -c "UPDATE app_user SET pin_hash = '$p' WHERE email IN ('ruwan@serendib.example', 'chaminda@serendib.example');"
+          psql -v ON_ERROR_STOP=1 -qc "ALTER ROLE assetlogger_app PASSWORD 'ci-throwaway-not-a-secret'"
+      - name: start the API as assetlogger_app, serving the built client
+        run: |
+          nohup dotnet run -c Release --no-build --no-launch-profile --project src/AssetLogger.Api > api.log 2>&1 &
+          for i in $(seq 1 60); do curl -sf http://localhost:8080/readyz && exit 0; sleep 1; done
+          echo "API not ready after 60 s" >&2; tail -50 api.log; exit 1
+        env:
+          ASPNETCORE_ENVIRONMENT: Development        # local blob store + /dev-blob
+          ASPNETCORE_URLS: http://localhost:8080
+          ConnectionStrings__Postgres: Host=localhost;Port=5432;Database=assetlogger;Username=assetlogger_app;Password=ci-throwaway-not-a-secret
+          PublicBaseUrl: http://localhost:8080
+          LocalStore__Root: ${{ runner.temp }}/blobs
+          ASPNETCORE_WEBROOT: ${{ github.workspace }}/clients/app/dist
+
+      - name: install Chromium
+        working-directory: clients/app
+        run: npx playwright install --with-deps chromium
+      - name: playwright
+        working-directory: clients/app
+        run: npx playwright test
+        env: { E2E_BASE_URL: "http://localhost:8080" }
+      - name: the API never hit a permission error
+        run: "! grep -E '42501|permission denied' api.log"
+
+      - name: upload report, traces and API log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-report
+          path: |
+            api.log
+            clients/app/playwright-report/
+            clients/app/test-results/
+          if-no-files-found: ignore
