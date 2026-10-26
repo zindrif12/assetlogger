@@ -8,3 +8,5 @@ dev-dist/
 .vs/
 .idea/
 __pycache__/
+test-results/
+playwright-report/
