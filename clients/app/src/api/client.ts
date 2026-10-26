@@ -1,21 +1,18 @@
 import type * as T from "./types";
 import { mockApi } from "./mock";
+import { ApiError } from "./errors";
+import { getSession, setSession } from "./session";
 
+export { ApiError, getSession, setSession };
 export const MOCK = import.meta.env.VITE_MOCK === "1";
-const SESSION_KEY = "al.session";
 
-export class ApiError extends Error {
-  constructor(public status: number, public code: string | null, message: string, public problems: T.ProblemItemDto[] = []) { super(message); }
-}
-
-export function getSession(): T.SessionDto | null {
-  try { const s = localStorage.getItem(SESSION_KEY); if (!s) return null; const p = JSON.parse(s) as T.SessionDto; return new Date(p.expiresAt) > new Date() ? p : null; } catch { return null; }
-}
 // Mirrors the API's "register" policy (Program.cs): who may register assets and bind tags.
 export const REGISTER_ROLES = ["Admin", "OpsManager", "Supervisor"];
 export const canRegister = (s: T.SessionDto | null) => !!s && REGISTER_ROLES.includes(s.role);
 
-export function setSession(s: T.SessionDto | null) { if (s) localStorage.setItem(SESSION_KEY, JSON.stringify(s)); else localStorage.removeItem(SESSION_KEY); }
+// Mirrors the API's "manage" policy: who may create, edit and deactivate schedules. Everyone else reads them.
+export const MANAGE_ROLES = ["Admin", "OpsManager"];
+export const canManageSchedules = (s: T.SessionDto | null) => !!s && MANAGE_ROLES.includes(s.role);
 
 // `accept`: non-2xx statuses whose JSON body is a normal result for this route (e.g. 404/410 ScanContextDto), not an error.
 async function request<TRes>(method: string, path: string, body?: unknown, opts: { correlationId?: string; raw?: boolean; contentType?: string; accept?: number[] } = {}): Promise<TRes> {
@@ -62,6 +59,16 @@ const real = {
   tags: (unbound?: boolean) => request<T.TagDto[]>("GET", `/api/v1/tags${unbound ? "?unbound=true" : ""}`),
   issueTags: (quantity: number, assetId: string | null) => request<{ batchId: string; tags: T.TagDto[] }>("POST", "/api/v1/tags/batches", { quantity, assetId }),
   revokeTag: (id: string, reissue: boolean) => request<{ revoked: string; replacement: T.TagDto | null }>("POST", `/api/v1/tags/${id}/revoke?reissue=${reissue}`),
+  schedules: (f: { assetId?: string; categoryId?: string; siteId?: string; includeInactive?: boolean } = {}) => {
+    const q = new URLSearchParams(); for (const [k, v] of Object.entries(f)) if (v !== undefined && v !== "" && v !== false) q.set(k, String(v));
+    const qs = q.toString();
+    return request<T.ScheduleDto[]>("GET", `/api/v1/schedules${qs ? `?${qs}` : ""}`);
+  },
+  scheduleOptions: (q: { assetId: string } | { categoryId: string }) => request<T.ScheduleOptionsDto>("GET", `/api/v1/schedules/options?${new URLSearchParams(q)}`),
+  createSchedule: (dto: T.ScheduleRequestDto) => request<T.ScheduleDto>("POST", "/api/v1/schedules", dto),
+  updateSchedule: (id: string, dto: T.ScheduleRequestDto) => request<T.ScheduleDto>("PUT", `/api/v1/schedules/${id}`, dto),
+  deactivateSchedule: (id: string) => request<void>("POST", `/api/v1/schedules/${id}/deactivate`),
+  bulkSchedules: (dto: T.BulkScheduleRequestDto) => request<T.BulkScheduleResultDto>("POST", "/api/v1/schedules/bulk", dto),
   templates: () => request<unknown[]>("GET", "/api/v1/templates"),
   exportHistory: () => download("/api/v1/reports/history.xlsx"),
 };
