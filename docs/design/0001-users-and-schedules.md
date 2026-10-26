@@ -1,7 +1,7 @@
 # Design note 0001 — User management and schedules
 
 Status: **contract agreed for build** · Author: Tech Lead · Date: 26 Oct 2026
-Covers pilot blockers **#1 User management** and **#2 Schedules** from the Scope & Delivery Plan ("Remaining work to be pilot-ready"). The checklist template editor (#3) follows and is not covered here.
+Covers pilot blockers **1 User management** (issue #5; API #15, screen #16) and **2 Schedules** (issue #6; API #17, screens #18) from the Scope & Delivery Plan ("Remaining work to be pilot-ready"). The checklist template editor (blocker 3, issue #7) follows and is not covered here.
 
 This note is the contract between the API and the UI. Backend and frontend build in parallel against it: the backend owns `Contracts/Dtos.cs` and the endpoints; the frontend owns `clients/app/src/api/types.ts`, `mock.ts`, `client.ts` and the screens. The DTO names and field names below are exact. If either side needs to change the contract, change this file in the same PR and tell the other side before merging.
 
@@ -250,7 +250,7 @@ export interface BulkScheduleResultDto { created: number; skipped: number; items
    2. Schedules screens.
    - When the API PR lands, switch from the mock to the real API and run the gate.
 4. **DTO triple:** whoever merges second reconciles any drift between `Dtos.cs` and `types.ts` / `mock.ts`. The frontend PR includes the `types.ts` / `mock.ts` half; the backend PR includes `Dtos.cs`.
-5. **Template editor (#3):** follows on the same pattern. It also unblocks the seed fix for per-category templates.
+5. **Template editor (blocker 3, #7):** follows on the same pattern. It also unblocks the seed fix for per-category templates.
 
 Requirement references: the plan's NFR IDs are used where they apply:
 - NFR-15: tenant isolation in the data layer.
