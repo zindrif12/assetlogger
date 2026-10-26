@@ -12,7 +12,7 @@ db/migrations/0001_initial.sql  the schema, constraints, freeze triggers, append
 db/seed_dev.sql                 demo tenant (Serendib Grand Hotel), 6 assets, tags, a published template, schedules
 clients/app                     React + Vite + TypeScript PWA — field capture (offline-first, Dexie + Workbox) and admin
 deploy/                         docker-compose (Caddy + API + Postgres + migrate + backup), Dockerfile, Caddyfile
-scripts/                        reset-dev-db.ps1 (recreate + seed the local DB), smoke.py (API smoke test)
+scripts/                        reset-dev-db.ps1 / reset-db.sh (recreate + seed the local DB), smoke.py (API smoke test)
 ```
 
 ## What has been verified, and what has not
@@ -69,6 +69,16 @@ python scripts/smoke.py                         # or: python scripts/smoke.py --
 It checks health, scan outcomes (resolved / unbound / 404), that `/t/{token}` is served as the SPA, PIN and password login, a capture on GEN-02 with a photo upload and confirmation, an idempotent replay of the same `submissionId` (same log, `alreadyExisted: true`, same `clientRef`), the `reading.decreasing` and `capture.mandatory` rejections, the dashboard, asset history and a role check. It prints PASS/FAIL per check and exits 1 on any failure. The `/t/{token}` check only passes when the API serves the built client (above).
 
 It is safe to re-run: the meter it submits is the current reading + 50. Each run appends one real service log to GEN-02 (logs are append-only by design), so run `scripts/reset-dev-db.ps1` when you want the demo data back to its seeded state.
+
+### Database guarantee tests
+
+The evidence guarantees are enforced by the database itself, so they are tested underneath the API: `db/tests/guarantees.sql` attacks the schema as `assetlogger_app` (and, where a trigger is the guard, as the superuser) and expects every attack to be refused with the right error. It covers no UPDATE/DELETE on evidence (test guide L-04), frozen published templates (L-05), one active tag per asset (L-06), unique submissions and non-negative meters, plus controls showing the app role can still do its job. It runs inside a transaction that is rolled back, so it changes nothing; it needs a superuser and the seed loaded.
+
+```bash
+psql -h localhost -U postgres -d assetlogger -v ON_ERROR_STOP=1 -f db/tests/guarantees.sql   # PASS/FAIL per check; exit 3 on any FAIL
+```
+
+On Linux/macOS (and in CI) `scripts/reset-db.sh <database>` is the POSIX twin of `reset-dev-db.ps1`, and `db/migrate.sh` is the migration runner on its own (both read `PGHOST`/`PGUSER`/`PGPASSWORD`). CI runs the whole gate on every PR: build with warnings as errors, tests, client build, reset, migrations a second time (must apply nothing), the guarantee tests, then the API **connected as `assetlogger_app`** serving the built client, and `smoke.py` against it.
 
 ### Manual smoke path (browser)
 
